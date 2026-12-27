@@ -1572,25 +1572,25 @@ async fn issue_299_early_cancel_on_wave_failure_and_sound_post_wave_mutant_commi
 #[tokio::test]
 async fn issue_301_merge_cancel_receivers_honors_all_paths() {
     let (_reg_tx0, reg_rx0) = tokio::sync::watch::channel(false);
-    let (merged0, h0) = merge_cancel_receivers(None, reg_rx0);
+    let (merged0, h0) = merge_cancel_receivers(None, None, reg_rx0);
     assert!(!*merged0.borrow());
     assert!(h0.is_none());
 
     let (_ext_tx1, ext_rx1) = tokio::sync::watch::channel(true);
     let (_reg_tx1, reg_rx1) = tokio::sync::watch::channel(false);
-    let (merged1, h1) = merge_cancel_receivers(Some(ext_rx1), reg_rx1);
+    let (merged1, h1) = merge_cancel_receivers(Some(ext_rx1), None, reg_rx1);
     assert!(*merged1.borrow());
     assert!(h1.is_none());
 
     let (_ext_tx2, ext_rx2) = tokio::sync::watch::channel(false);
     let (_reg_tx2, reg_rx2) = tokio::sync::watch::channel(true);
-    let (merged2, h2) = merge_cancel_receivers(Some(ext_rx2), reg_rx2);
+    let (merged2, h2) = merge_cancel_receivers(Some(ext_rx2), None, reg_rx2);
     assert!(*merged2.borrow());
     assert!(h2.is_none());
 
     let (ext_tx3, ext_rx3) = tokio::sync::watch::channel(false);
     let (_reg_tx3, reg_rx3) = tokio::sync::watch::channel(false);
-    let (mut merged3, h3) = merge_cancel_receivers(Some(ext_rx3), reg_rx3);
+    let (mut merged3, h3) = merge_cancel_receivers(Some(ext_rx3), None, reg_rx3);
     assert!(!*merged3.borrow());
     assert!(h3.is_some());
     ext_tx3.send(true).unwrap();
@@ -1602,13 +1602,31 @@ async fn issue_301_merge_cancel_receivers_honors_all_paths() {
 
     let (_ext_tx4, ext_rx4) = tokio::sync::watch::channel(false);
     let (reg_tx4, reg_rx4) = tokio::sync::watch::channel(false);
-    let (mut merged4, h4) = merge_cancel_receivers(Some(ext_rx4), reg_rx4);
+    let (mut merged4, h4) = merge_cancel_receivers(Some(ext_rx4), None, reg_rx4);
     assert!(!*merged4.borrow());
     assert!(h4.is_some());
     reg_tx4.send(true).unwrap();
     merged4.changed().await.unwrap();
     assert!(*merged4.borrow());
     if let Some(h) = h4 {
+        let _ = h.await;
+    }
+
+    let (_shut_tx5, shut_rx5) = tokio::sync::watch::channel(true);
+    let (_reg_tx5, reg_rx5) = tokio::sync::watch::channel(false);
+    let (merged5, h5) = merge_cancel_receivers(None, Some(shut_rx5), reg_rx5);
+    assert!(*merged5.borrow());
+    assert!(h5.is_none());
+
+    let (shut_tx6, shut_rx6) = tokio::sync::watch::channel(false);
+    let (_reg_tx6, reg_rx6) = tokio::sync::watch::channel(false);
+    let (mut merged6, h6) = merge_cancel_receivers(None, Some(shut_rx6), reg_rx6);
+    assert!(!*merged6.borrow());
+    assert!(h6.is_some());
+    shut_tx6.send(true).unwrap();
+    merged6.changed().await.unwrap();
+    assert!(*merged6.borrow());
+    if let Some(h) = h6 {
         let _ = h.await;
     }
 }

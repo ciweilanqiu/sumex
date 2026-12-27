@@ -358,10 +358,10 @@ function __validateScheduleSpec(label, sched) {
     if (
       typeof sched.interval_secs !== "number" ||
       !Number.isInteger(sched.interval_secs) ||
-      sched.interval_secs < 1 ||
+      sched.interval_secs < 60 ||
       sched.interval_secs > 31536000
     ) {
-      throw new Error(`${label} interval_secs must be an integer between 1 and 31536000`);
+      throw new Error(`${label} interval_secs must be an integer between 60 and 31536000`);
     }
   }
 }
@@ -2010,6 +2010,7 @@ export default definePipeline({ name: "cap", steps: [step("ok", { command: ["tru
             r#"step("s", { stage: "scheduled", command: ["true"], schedule: { cron: "" } })"#,
             r#"step("s", { stage: "scheduled", command: ["true"], schedule: { cron: "0 3 *" } })"#,
             r#"step("s", { stage: "scheduled", command: ["true"], schedule: { interval_secs: 0 } })"#,
+            r#"step("s", { stage: "scheduled", command: ["true"], schedule: { interval_secs: 59 } })"#,
             r#"step("s", { stage: "scheduled", command: ["true"], schedule: { interval_secs: 31536001 } })"#,
             r#"step("s", { stage: "scheduled", command: ["true"], schedule: { interval_secs: 1.5 } })"#,
         ] {

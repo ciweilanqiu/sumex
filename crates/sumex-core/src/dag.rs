@@ -179,7 +179,7 @@ pub struct ScheduleSpec {
 }
 
 impl ScheduleSpec {
-    /// Validates `cron` (5-field UTC cron) and `interval_secs` (`1..=31_536_000`).
+    /// Validates `cron` (5-field UTC cron) and `interval_secs` (`60..=31_536_000`).
     /// At least one of `cron` or `interval_secs` must be provided.
     pub fn validate(&self) -> Result<(), String> {
         if self.cron.is_none() && self.interval_secs.is_none() {
@@ -826,6 +826,16 @@ impl DagSpec {
             return Err(DagError::CycleDetected(stuck));
         }
 
+        let schedule_group_count = self.resolved_schedule_groups().len();
+        if schedule_group_count > crate::schedule::MAX_SCHEDULE_GROUPS {
+            return Err(DagError::InvalidPipelineSchedule {
+                reason: format!(
+                    "pipeline defines {schedule_group_count} schedule groups, exceeding limit {}",
+                    crate::schedule::MAX_SCHEDULE_GROUPS
+                ),
+            });
+        }
+
         Ok(waves)
     }
 
@@ -966,6 +976,34 @@ impl DagSpec {
             .collect())
     }
 
+    /// Plans parallel execution waves for a resolved schedule group while banning transitive `Stage::Release` steps.
+    pub fn plan_for_schedule_group(
+        &self,
+        group: &ResolvedScheduleGroup,
+    ) -> Result<Vec<Vec<String>>, DagError> {
+        let waves = if group.step_ids.is_empty() {
+            self.plan_for_stages(&[Stage::PrePr])?
+        } else {
+            self.plan_for_step_ids(&group.step_ids)?
+        };
+        for wave in &waves {
+            for id in wave {
+                if self
+                    .step_by_id(id)
+                    .is_some_and(|s| s.stage == Stage::Release)
+                {
+                    return Err(DagError::InvalidPipelineSchedule {
+                        reason: format!(
+                            "scheduled group '{}' cannot transitively execute release step '{id}'",
+                            group.group_id
+                        ),
+                    });
+                }
+            }
+        }
+        Ok(waves)
+    }
+
     /// Plans parallel execution waves matching `schedule` plus transitive `depends_on`.
     pub fn plan_for_schedule(&self, schedule: &ScheduleSpec) -> Result<Vec<Vec<String>>, DagError> {
         self.validate_and_plan()?;
@@ -982,11 +1020,7 @@ impl DagSpec {
         else {
             return Ok(Vec::new());
         };
-        if group.step_ids.is_empty() {
-            self.plan_for_stages(&[Stage::PrePr])
-        } else {
-            self.plan_for_step_ids(&group.step_ids)
-        }
+        self.plan_for_schedule_group(&group)
     }
 
     pub fn step_by_id(&self, id: &str) -> Option<&StepSpec> {
@@ -3042,7 +3076,15 @@ mod tests {
         assert!(
             ScheduleSpec {
                 cron: None,
-                interval_secs: Some(1)
+                interval_secs: Some(crate::schedule::MIN_SCHEDULE_INTERVAL_SECS - 1)
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ScheduleSpec {
+                cron: None,
+                interval_secs: Some(crate::schedule::MIN_SCHEDULE_INTERVAL_SECS)
             }
             .validate()
             .is_ok()
@@ -3624,5 +3666,140 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn issue_362_enforces_max_schedule_groups_min_interval_and_no_release_deps() {
+        // 1. Exact interval boundary: 59 rejected, 60 accepted.
+        assert!(
+            ScheduleSpec {
+                cron: None,
+                interval_secs: Some(59),
+            }
+            .validate()
+            .is_err()
+        );
+        assert!(
+            ScheduleSpec {
+                cron: None,
+                interval_secs: Some(60),
+            }
+            .validate()
+            .is_ok()
+        );
+
+        // 2. Exact schedule-group cap: 16 accepted, 17 rejected.
+        let mk_group_steps = |count: usize| -> Vec<StepSpec> {
+            (0..count)
+                .map(|i| {
+                    let mut s = mk_step(&format!("s{i}"), &[]);
+                    s.stage = Stage::Scheduled;
+                    s.schedule = Some(ScheduleSpec {
+                        cron: None,
+                        interval_secs: Some(60 + i as u64),
+                    });
+                    s
+                })
+                .collect()
+        };
+        let ok_16 = DagSpec {
+            schema_version: "1.0".into(),
+            name: "cap-16".into(),
+            steps: mk_group_steps(crate::schedule::MAX_SCHEDULE_GROUPS),
+            evals: vec![],
+            schedule: None,
+            concurrency_limits: BTreeMap::new(),
+        };
+        assert!(ok_16.validate_and_plan().is_ok());
+
+        let bad_17 = DagSpec {
+            schema_version: "1.0".into(),
+            name: "cap-17".into(),
+            steps: mk_group_steps(crate::schedule::MAX_SCHEDULE_GROUPS + 1),
+            evals: vec![],
+            schedule: None,
+            concurrency_limits: BTreeMap::new(),
+        };
+        let cap_err = bad_17.validate_and_plan().unwrap_err();
+        assert!(
+            matches!(cap_err, DagError::InvalidPipelineSchedule { .. }),
+            "expected InvalidPipelineSchedule for 17 groups, got {cap_err:?}"
+        );
+
+        // 3. Direct and 2-hop transitive Stage::Release dependency from Stage::Scheduled rejected.
+        let mut rel = mk_step("rel", &[]);
+        rel.stage = Stage::Release;
+        let mid = mk_step("mid", &["rel"]);
+        let mut sched_direct = mk_step("sched-direct", &["rel"]);
+        sched_direct.stage = Stage::Scheduled;
+        let mut sched_2hop = mk_step("sched-2hop", &["mid"]);
+        sched_2hop.stage = Stage::Scheduled;
+
+        for bad in [
+            DagSpec {
+                schema_version: "1.0".into(),
+                name: "direct-rel".into(),
+                steps: vec![rel.clone(), sched_direct],
+                evals: vec![],
+                schedule: None,
+                concurrency_limits: BTreeMap::new(),
+            },
+            DagSpec {
+                schema_version: "1.0".into(),
+                name: "two-hop-rel".into(),
+                steps: vec![rel.clone(), mid.clone(), sched_2hop],
+                evals: vec![],
+                schedule: None,
+                concurrency_limits: BTreeMap::new(),
+            },
+        ] {
+            assert!(
+                matches!(
+                    bad.validate_and_plan().unwrap_err(),
+                    DagError::CrossStageDependencyInversion { .. }
+                ),
+                "expected CrossStageDependencyInversion for {}",
+                bad.name
+            );
+        }
+
+        // 4. Legacy top-level schedule whose PrePr step depends on Release rejected by plan_for_schedule.
+        let legacy_sched = ScheduleSpec {
+            cron: Some("0 3 * * *".into()),
+            interval_secs: None,
+        };
+        let legacy_rel = DagSpec {
+            schema_version: "1.0".into(),
+            name: "legacy-rel".into(),
+            steps: vec![rel.clone(), mid],
+            evals: vec![],
+            schedule: Some(legacy_sched.clone()),
+            concurrency_limits: BTreeMap::new(),
+        };
+        assert!(matches!(
+            legacy_rel.plan_for_schedule(&legacy_sched).unwrap_err(),
+            DagError::CrossStageDependencyInversion { .. }
+        ));
+
+        // 5. Direct call to plan_for_schedule_group with a forged Release step group is rejected.
+        let valid_rel_only = DagSpec {
+            schema_version: "1.0".into(),
+            name: "valid-rel-only".into(),
+            steps: vec![rel],
+            evals: vec![],
+            schedule: None,
+            concurrency_limits: BTreeMap::new(),
+        };
+        let forged_group = ResolvedScheduleGroup {
+            group_id: "forged".into(),
+            schedule: legacy_sched,
+            step_ids: vec!["rel".into()],
+        };
+        assert!(matches!(
+            valid_rel_only
+                .plan_for_schedule_group(&forged_group)
+                .unwrap_err(),
+            DagError::InvalidPipelineSchedule { .. }
+        ));
     }
 }

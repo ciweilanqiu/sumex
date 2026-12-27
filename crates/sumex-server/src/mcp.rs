@@ -3838,4 +3838,161 @@ export default definePipeline({
         .unwrap();
         assert_eq!(batch_err["error"]["code"], -32000);
     }
+
+    #[tokio::test]
+    async fn issue_362_sse_replays_async_history_and_emits_heartbeat_while_active() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = CasStore::open(dir.path().join("data")).await.unwrap();
+        let audit = AuditLog::open(dir.path().join("data/audit.jsonl")).unwrap();
+        let sec = crate::engine::HttpSecurityConfig {
+            strict_loopback_host: true,
+            allowed_hosts: vec![],
+            allowed_origins: vec![],
+            rate_limit_per_sec: 100,
+            rate_limit_burst: 100,
+            max_http_concurrency: 16,
+            max_sse_connections: 8,
+            sse_idle_timeout: Duration::from_millis(60),
+        };
+        let engine = Arc::new(
+            SumexEngine::new(
+                cas,
+                Arc::new(LocalIsolatedRunner),
+                None,
+                None,
+                audit,
+                None,
+                SecretVault::new(),
+            )
+            .with_http_security(sec),
+        );
+        let app = build_http_router(engine.clone(), None, None);
+
+        let pipeline = r#"import { definePipeline, step } from "@sumex/sdk";
+export default definePipeline({
+  name: "sse-hb",
+  steps: [step("slow", { cache_policy: "disabled", command: ["sleep", "0.25"] })]
+});"#;
+        let sub = crate::engine::PatchSubmission {
+            repo_id: "acme/sse".into(),
+            base_commit: "HEAD".into(),
+            unified_diff: String::new(),
+            extra_files: vec![sumex_core::FileDelta {
+                path: ".sumex/pipeline.ts".into(),
+                op: sumex_core::FileDeltaOp::Upsert,
+                content: pipeline.as_bytes().to_vec(),
+                mode: None,
+            }],
+            actor: sumex_policy::AuditActor {
+                kind: "AGENT".into(),
+                identity: "bot-sse".into(),
+                model_name: None,
+                model_version: None,
+                session_id: None,
+                origin_ref: None,
+            },
+            target_steps: vec![],
+            stages: vec![sumex_core::Stage::PrePr],
+            speculative_queue: false,
+            preapplied_diff: false,
+        };
+
+        // 1. GET /runs/{run_id}/events replays buffered step_started, emits heartbeat across 60ms idle, and completes.
+        let accepted = engine.submit_patch_async(sub, 8).await.unwrap();
+        let (_h, mut wait_rx) = engine.subscribe_async_run(&accepted.run_id).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = wait_rx.recv().await
+                    && matches!(
+                        ev.payload,
+                        Some(crate::engine::pb::run_event::Payload::StepStarted(_))
+                    )
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("step_started must be buffered before opening SSE");
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::get(format!("/runs/{}/events", accepted.run_id))
+                    .header("host", "127.0.0.1:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = String::from_utf8(
+            axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            body.contains("event: step_started"),
+            "SSE must replay buffered step_started history: {body}"
+        );
+        assert!(
+            body.contains("event: heartbeat"),
+            "SSE must emit heartbeat when idle_timeout elapses while run is active: {body}"
+        );
+        assert!(
+            body.contains("event: run_completed") && body.contains("PASSED"),
+            "SSE must deliver terminal run_completed event: {body}"
+        );
+
+        // 2. POST /mcp Accept: text/event-stream submit_patch keeps alive with progress notifications.
+        let rpc = json!({
+            "jsonrpc": "2.0",
+            "id": 77,
+            "method": "tools/call",
+            "params": {
+                "_meta": { "progressToken": "tok-362" },
+                "name": "submit_patch",
+                "arguments": {
+                    "repo_id": "acme/sse-mcp",
+                    "base_commit": "HEAD",
+                    "unified_diff": "",
+                    "extra_files": [{
+                        "path": ".sumex/pipeline.ts",
+                        "op": "upsert",
+                        "content_utf8": pipeline
+                    }],
+                    "actor_kind": "AGENT",
+                    "actor_identity": "bot-sse"
+                }
+            }
+        });
+        let mcp_resp = app
+            .oneshot(
+                Request::post("/mcp")
+                    .header("host", "127.0.0.1:8080")
+                    .header("accept", "text/event-stream")
+                    .header("content-type", "application/json")
+                    .body(Body::from(rpc.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(mcp_resp.status(), StatusCode::OK);
+        let mcp_body = String::from_utf8(
+            axum::body::to_bytes(mcp_resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap()
+                .to_vec(),
+        )
+        .unwrap();
+        assert!(
+            mcp_body.contains("run still in progress"),
+            "MCP SSE must emit progress keepalive while run is active: {mcp_body}"
+        );
+        assert!(
+            mcp_body.contains(r#""id":77"#) && mcp_body.contains("PASSED"),
+            "MCP SSE must deliver final JSON-RPC result: {mcp_body}"
+        );
+    }
 }

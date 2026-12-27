@@ -487,6 +487,7 @@ impl SumexEngine {
         .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_patch_in_dir(
         &self,
         sub: PatchSubmission,
@@ -496,6 +497,7 @@ impl SumexEngine {
             .await
     }
 
+    #[cfg(test)]
     pub(crate) async fn execute_patch_with_events_in_dir(
         &self,
         sub: PatchSubmission,
@@ -599,7 +601,7 @@ impl SumexEngine {
         let mut options = options;
         let registered_cancel_rx = self.register_cancellation(&run_id);
         let (merged_cancel_rx, cancel_fwd_task) =
-            merge_cancel_receivers(options.cancel_rx, registered_cancel_rx);
+            merge_cancel_receivers(options.cancel_rx, self.shutdown_rx(), registered_cancel_rx);
         options.cancel_rx = Some(merged_cancel_rx);
         let mut guard = RunExecutionGuard {
             engine: self,
@@ -635,13 +637,22 @@ impl SumexEngine {
         let run_id = run_id.to_string();
 
         let is_agent = sub.actor.kind == "AGENT";
+        if options.cancel_rx.as_ref().is_some_and(|rx| *rx.borrow()) {
+            return Err(anyhow::Error::new(RunCancelledError {
+                reason: "run cancelled before materialization".to_string(),
+            }));
+        }
         let initial_ws = {
+            let _mat_guard = match options.materialize_lock.as_ref() {
+                Some(lock) => Some(lock.lock().await),
+                None => None,
+            };
             let base_repo_mat = base_repo.clone();
             let base_commit_mat = sub.base_commit.clone();
             let unified_diff_mat = sub.unified_diff.clone();
             let extra_files_mat = sub.extra_files.clone();
             let apply_unified_diff = !sub.preapplied_diff;
-            tokio::task::spawn_blocking(move || {
+            let ws_res = tokio::task::spawn_blocking(move || {
                 VirtualWorkspace::materialize_with_options(
                     base_repo_mat.as_deref(),
                     &base_commit_mat,
@@ -652,7 +663,9 @@ impl SumexEngine {
             })
             .await
             .context("virtual workspace materialization task panicked")?
-            .context("failed to materialize virtual workspace")?
+            .context("failed to materialize virtual workspace")?;
+            drop(_mat_guard);
+            ws_res
         };
 
         // 1. Individual policy evaluation (Stage 1: Secrets, `.sumex/`, Test Integrity Delta; Stage 2: Blast Radius)
@@ -1040,6 +1053,10 @@ impl SumexEngine {
                 }
                 let base_repo_mat = base_repo.clone();
                 let base_commit_mat = sub.base_commit.clone();
+                let _mat_guard = match options.materialize_lock.as_ref() {
+                    Some(lock) => Some(lock.lock().await),
+                    None => None,
+                };
                 let stack_res = tokio::task::spawn_blocking(move || {
                     let stack_layers: Vec<StackPatch<'_>> = owned_layers
                         .iter()
@@ -1058,6 +1075,7 @@ impl SumexEngine {
                 })
                 .await
                 .context("stacked virtual workspace materialization task panicked")?;
+                drop(_mat_guard);
                 match stack_res {
                     Ok(ws) => ws,
                     Err(PatchError::StackConflict { patch_id, reason }) => {
@@ -3927,37 +3945,42 @@ fn merge_gate_receipt(
 
 fn merge_cancel_receivers(
     ext_opt: Option<tokio::sync::watch::Receiver<bool>>,
+    shutdown_opt: Option<tokio::sync::watch::Receiver<bool>>,
     registered_cancel_rx: tokio::sync::watch::Receiver<bool>,
 ) -> (
     tokio::sync::watch::Receiver<bool>,
     Option<tokio::task::JoinHandle<()>>,
 ) {
-    match ext_opt {
-        None => (registered_cancel_rx, None),
-        Some(ext_rx) => {
-            if *ext_rx.borrow() || *registered_cancel_rx.borrow() {
-                let (merged_tx, merged_rx) = tokio::sync::watch::channel(true);
-                drop(merged_tx);
-                (merged_rx, None)
-            } else {
-                let (merged_tx, merged_rx) = tokio::sync::watch::channel(false);
-                let mut ext_watch = Some(ext_rx);
-                let mut reg_watch = Some(registered_cancel_rx);
-                let handle = tokio::spawn(async move {
-                    tokio::select! {
-                        () = wait_for_shutdown(&mut ext_watch) => {
-                            let _ = merged_tx.send(true);
-                        }
-                        () = wait_for_shutdown(&mut reg_watch) => {
-                            let _ = merged_tx.send(true);
-                        }
-                        () = merged_tx.closed() => {}
-                    }
-                });
-                (merged_rx, Some(handle))
-            }
-        }
+    if ext_opt.is_none() && shutdown_opt.is_none() {
+        return (registered_cancel_rx, None);
     }
+    let already_cancelled = *registered_cancel_rx.borrow()
+        || ext_opt.as_ref().is_some_and(|r| *r.borrow())
+        || shutdown_opt.as_ref().is_some_and(|r| *r.borrow());
+    if already_cancelled {
+        let (merged_tx, merged_rx) = tokio::sync::watch::channel(true);
+        drop(merged_tx);
+        return (merged_rx, None);
+    }
+    let (merged_tx, merged_rx) = tokio::sync::watch::channel(false);
+    let mut ext_watch = ext_opt;
+    let mut shutdown_watch = shutdown_opt;
+    let mut reg_watch = Some(registered_cancel_rx);
+    let handle = tokio::spawn(async move {
+        tokio::select! {
+            () = wait_for_shutdown(&mut ext_watch) => {
+                let _ = merged_tx.send(true);
+            }
+            () = wait_for_shutdown(&mut shutdown_watch) => {
+                let _ = merged_tx.send(true);
+            }
+            () = wait_for_shutdown(&mut reg_watch) => {
+                let _ = merged_tx.send(true);
+            }
+            () = merged_tx.closed() => {}
+        }
+    });
+    (merged_rx, Some(handle))
 }
 
 #[cfg(test)]

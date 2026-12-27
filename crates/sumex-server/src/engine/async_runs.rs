@@ -300,23 +300,34 @@ impl SumexEngine {
                     record_async_completion(&entry, res).await;
                 }
                 Err(err) => {
+                    let is_cancelled = super::queue::is_run_cancelled_error(&err);
+                    let terminal_state = if is_cancelled { "CANCELLED" } else { "FAILED" };
+                    let terminal_pb_state = if is_cancelled {
+                        pb::RunState::Cancelled as i32
+                    } else {
+                        pb::RunState::Failed as i32
+                    };
                     let redacted_err = engine.redact_str(&err.to_string());
-                    warn!(run_id = %run_id_bg, error = %redacted_err, "async submit_patch execution failed");
+                    if is_cancelled {
+                        warn!(run_id = %run_id_bg, error = %redacted_err, "async submit_patch cancelled");
+                    } else {
+                        warn!(run_id = %run_id_bg, error = %redacted_err, "async submit_patch execution failed");
+                    }
                     let elapsed_ms = unix_now_ms().saturating_sub(accepted_at_unix_ms);
                     let fail_policy = default_queued_policy();
-                    let needs_failed_row = match engine.cas.get_run(&run_id_bg).await {
+                    let needs_terminal_row = match engine.cas.get_run(&run_id_bg).await {
                         Ok(None) => true,
                         Ok(Some(StoredRun { state, .. })) => {
                             matches!(state.as_str(), "QUEUED" | "RUNNING")
                         }
                         Err(_) => false,
                     };
-                    if needs_failed_row {
+                    if needs_terminal_row {
                         let stored = build_async_stored_run(
                             &run_id_bg,
                             &repo_id_bg,
                             &base_commit_bg,
-                            "FAILED",
+                            terminal_state,
                             elapsed_ms,
                             serde_json::to_string(&fail_policy)
                                 .unwrap_or_else(|_| "{}".to_string()),
@@ -330,7 +341,7 @@ impl SumexEngine {
                         timestamp_unix_ms: unix_now_ms(),
                         payload: Some(pb::run_event::Payload::RunCompleted(
                             pb::RunCompletedEvent {
-                                final_state: pb::RunState::Failed as i32,
+                                final_state: terminal_pb_state,
                                 patch_to_feedback_ms: elapsed_ms,
                                 steps: vec![],
                                 policy: Some(policy_to_pb(&fail_policy)),
@@ -341,7 +352,7 @@ impl SumexEngine {
                         )),
                     };
                     let mut guard = entry.lock().await;
-                    guard.state = "FAILED".to_string();
+                    guard.state = terminal_state.to_string();
                     guard.policy = Some(fail_policy);
                     guard.patch_to_feedback_ms = elapsed_ms;
                     guard.push_history(ev.clone());
@@ -714,5 +725,105 @@ export default definePipeline({
             received2.payload,
             Some(pb::run_event::Payload::StepStarted(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn issue_362_shutdown_cancels_async_run_and_persists_cancelled_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = CasStore::open(dir.path().join("cas")).await.unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.jsonl")).unwrap();
+        let (shut_tx, shut_rx) = tokio::sync::watch::channel(false);
+        let engine = Arc::new(
+            SumexEngine::new(
+                cas.clone(),
+                Arc::new(LocalIsolatedRunner),
+                None,
+                None,
+                audit,
+                None,
+                SecretVault::new(),
+            )
+            .with_shutdown(shut_rx),
+        );
+        let pipeline = r#"import { definePipeline, step } from "@sumex/sdk";
+export default definePipeline({
+  name: "shutdown-cancel",
+  steps: [step("slow", { cache_policy: "disabled", command: ["sleep", "10"] })]
+});"#;
+        let sub = PatchSubmission {
+            repo_id: "acme/shut".into(),
+            base_commit: "HEAD".into(),
+            unified_diff: String::new(),
+            extra_files: vec![FileDelta {
+                path: ".sumex/pipeline.ts".into(),
+                op: FileDeltaOp::Upsert,
+                content: pipeline.as_bytes().to_vec(),
+                mode: None,
+            }],
+            actor: AuditActor {
+                kind: "AGENT".into(),
+                identity: "bot-362".into(),
+                model_name: None,
+                model_version: None,
+                session_id: None,
+                origin_ref: None,
+            },
+            target_steps: vec![],
+            stages: vec![Stage::PrePr],
+            speculative_queue: false,
+            preapplied_diff: false,
+        };
+        let accepted = engine
+            .submit_patch_async(sub.clone(), DEFAULT_MAX_ACTIVE_ASYNC_RUNS)
+            .await
+            .unwrap();
+        let (_hist, mut rx) = engine.subscribe_async_run(&accepted.run_id).await.unwrap();
+        // Wait until the slow step starts executing.
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Ok(ev) = rx.recv().await
+                    && matches!(ev.payload, Some(pb::run_event::Payload::StepStarted(_)))
+                {
+                    break;
+                }
+            }
+        })
+        .await
+        .expect("async run must start slow step");
+        assert!(engine.is_run_active(&accepted.run_id).await);
+
+        shut_tx.send(true).unwrap();
+        assert!(engine.drain_async_runs(Duration::from_secs(5)).await);
+
+        let stored = cas.get_run(&accepted.run_id).await.unwrap().unwrap();
+        assert_eq!(stored.state, "CANCELLED");
+        assert!(!engine.is_run_active(&accepted.run_id).await);
+        assert!(!engine.is_run_active("nonexistent").await);
+
+        let completed = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                match rx.recv().await {
+                    Ok(ev) => {
+                        if let Some(pb::run_event::Payload::RunCompleted(c)) = ev.payload {
+                            return c;
+                        }
+                    }
+                    Err(e) => panic!("expected RunCompleted(Cancelled), got {e:?}"),
+                }
+            }
+        })
+        .await
+        .expect("subscriber must receive RunCompleted");
+        assert_eq!(completed.final_state, pb::RunState::Cancelled as i32);
+
+        // Direct execute_patch_with_options after shutdown returns RunCancelledError.
+        let direct_err = engine
+            .execute_patch_with_options(sub, Default::default(), None)
+            .await
+            .unwrap_err();
+        assert!(
+            super::super::queue::is_run_cancelled_error(&direct_err),
+            "expected RunCancelledError after shutdown, got {direct_err:#}"
+        );
     }
 }

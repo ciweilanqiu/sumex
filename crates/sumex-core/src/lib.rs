@@ -52,4 +52,6 @@ pub use patch::{
     WorkspaceProvider, collect_declared_output_files_with_limits, default_action_platform,
     global_workspace_provider, sweep_stale_tempdirs,
 };
-pub use schedule::{CronSchedule, MAX_SCHEDULE_INTERVAL_SECS, MIN_SCHEDULE_INTERVAL_SECS};
+pub use schedule::{
+    CronSchedule, MAX_SCHEDULE_GROUPS, MAX_SCHEDULE_INTERVAL_SECS, MIN_SCHEDULE_INTERVAL_SECS,
+};

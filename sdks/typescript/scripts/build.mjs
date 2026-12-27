@@ -285,10 +285,10 @@ function validateScheduleSpec(label, sched) {
     if (
       typeof sched.interval_secs !== "number" ||
       !Number.isInteger(sched.interval_secs) ||
-      sched.interval_secs < 1 ||
+      sched.interval_secs < 60 ||
       sched.interval_secs > 31536000
     ) {
-      throw new Error(label + " interval_secs must be an integer between 1 and 31536000");
+      throw new Error(label + " interval_secs must be an integer between 60 and 31536000");
     }
   }
 }

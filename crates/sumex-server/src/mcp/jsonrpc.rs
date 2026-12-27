@@ -248,7 +248,65 @@ async fn handle_streaming_submit_patch(
                         res = tokio::time::timeout(idle_timeout, rx.recv()) => res,
                     };
                     match recv_res {
-                        Err(_) => return None,
+                        Err(_) => {
+                            if engine.is_run_active(&run_id).await {
+                                let keepalive_ev = if !progress_token.is_null() {
+                                    seq = seq.saturating_add(1);
+                                    let msg = json!({
+                                        "jsonrpc": "2.0",
+                                        "method": "notifications/progress",
+                                        "params": {
+                                            "progressToken": progress_token,
+                                            "progress": seq,
+                                            "message": "run still in progress",
+                                        }
+                                    });
+                                    Event::default().event("message").data(msg.to_string())
+                                } else {
+                                    Event::default().comment("keepalive")
+                                };
+                                return Some((
+                                    Ok::<Event, Infallible>(keepalive_ev),
+                                    (
+                                        pending,
+                                        rx,
+                                        engine,
+                                        run_id,
+                                        id,
+                                        progress_token,
+                                        seq,
+                                        false,
+                                        permit,
+                                        idle_timeout,
+                                        shutdown_rx,
+                                    ),
+                                ));
+                            }
+                            if let Ok(Some(run)) = engine.get_run(&run_id).await
+                                && is_terminal_run_state(&run.state)
+                            {
+                                let resp = tool_result_resp(id, &run_result_to_tool_payload(run));
+                                return Some((
+                                    Ok::<Event, Infallible>(
+                                        Event::default().event("message").data(resp.to_string()),
+                                    ),
+                                    (
+                                        pending,
+                                        rx,
+                                        engine,
+                                        run_id,
+                                        Value::Null,
+                                        progress_token,
+                                        seq,
+                                        true,
+                                        permit,
+                                        idle_timeout,
+                                        shutdown_rx,
+                                    ),
+                                ));
+                            }
+                            return None;
+                        }
                         Ok(Ok(ev)) => ev,
                         Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
                             if let Ok(Some(run)) = engine.get_run(&run_id).await
