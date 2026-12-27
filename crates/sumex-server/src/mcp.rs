@@ -115,6 +115,16 @@ pub fn build_http_router(
             state.clone(),
             compiler_cache::require_compiler_cache_auth_middleware,
         ));
+    let public_ui = Router::new()
+        .route("/runs/{run_id}", get(get_run_http))
+        .route("/ui", get(ui::ui_index))
+        .route("/ui/runs/{run_id}", get(ui::ui_index_run))
+        .route("/ui/app.css", get(ui::ui_css))
+        .route("/ui/app.js", get(ui::ui_js))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            ui_public_guard_middleware,
+        ));
     let protected = Router::new()
         .route("/audit/verify", get(audit_verify))
         .route("/queue", get(queue_snapshot))
@@ -124,13 +134,8 @@ pub fn build_http_router(
         .route("/metrics", get(get_metrics_prometheus))
         .route("/finops", get(get_finops_summary))
         .route("/runs", get(ui::list_runs_http))
-        .route("/runs/{run_id}", get(get_run_http))
         .route("/runs/{run_id}/logs", get(ui::get_run_logs_http))
         .route("/runs/{run_id}/events", get(stream_run_events_sse))
-        .route("/ui", get(ui::ui_index))
-        .route("/ui/runs/{run_id}", get(ui::ui_index_run))
-        .route("/ui/app.css", get(ui::ui_css))
-        .route("/ui/app.js", get(ui::ui_js))
         .route("/admin/gc", post(run_gc))
         .route("/admin/github/rerun", post(admin_github_rerun))
         .route("/mcp", post(handle_mcp_post).get(handle_mcp_sse))
@@ -141,6 +146,7 @@ pub fn build_http_router(
     Router::new()
         .route("/healthz", get(healthz))
         .merge(compiler_cache)
+        .merge(public_ui)
         .merge(protected)
         .with_state(state)
 }
@@ -183,6 +189,40 @@ pub(super) async fn require_bearer_middleware(
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?,
         )
     };
+    Ok(next.run(request).await)
+}
+
+pub(super) async fn ui_public_guard_middleware(
+    State(state): State<HttpState>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> Result<Response, StatusCode> {
+    if request.uri().path().starts_with("/runs/") && !ui::prefers_html(request.headers()) {
+        let auth = request
+            .headers()
+            .get("authorization")
+            .and_then(|v| v.to_str().ok());
+        if !state.engine.verify_bearer(auth) {
+            return Err(StatusCode::UNAUTHORIZED);
+        }
+    }
+    validate_origin_and_host_for_request(
+        request.headers(),
+        state.engine.http_security(),
+        state
+            .engine
+            .auth_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty()),
+    )?;
+    if !state.rate_limiter.allow() {
+        return Err(StatusCode::TOO_MANY_REQUESTS);
+    }
+    let _http_permit = state
+        .http_concurrency
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(next.run(request).await)
 }
 
@@ -477,7 +517,11 @@ pub(super) async fn get_run_http(
     Path(run_id): Path<String>,
     headers: HeaderMap,
 ) -> Response {
+    let auth = headers.get("authorization").and_then(|v| v.to_str().ok());
     let want_html = ui::prefers_html(&headers);
+    if want_html && !state.engine.verify_bearer(auth) {
+        return ui::ui_index_response(StatusCode::OK, true);
+    }
     match state.engine.get_run(&run_id).await {
         Ok(Some(run)) => {
             if want_html {
@@ -1278,7 +1322,66 @@ export default definePipeline({
             .unwrap();
         assert_eq!(health.status(), StatusCode::OK);
 
-        // Every non-health route must deny missing, wrong, and malformed Authorization headers
+        // Static data-free UI shell assets remain accessible without Bearer auth so browsers can
+        // load the in-page token prompt, while enforcing Host/Origin checks and strict CSP headers.
+        for path in ["/ui", "/ui/runs/run_missing", "/ui/app.css", "/ui/app.js"] {
+            let ok_resp = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("host", "127.0.0.1:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(ok_resp.status(), StatusCode::OK, "expected 200 on {path}");
+            assert!(ok_resp.headers().get("content-security-policy").is_some());
+            assert_eq!(ok_resp.headers().get("cache-control").unwrap(), "no-store");
+            let no_host = app
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(
+                no_host.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 without Host on {path}"
+            );
+            let bad_origin = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("host", "127.0.0.1:8080")
+                        .header("origin", "https://evil.example")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                bad_origin.status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 on cross-origin Origin for {path}"
+            );
+        }
+
+        // Unauthenticated HTML navigation on /runs/{id} returns static shell with 200 + Vary: Accept.
+        let html_unauth = app
+            .clone()
+            .oneshot(
+                Request::get("/runs/run_missing")
+                    .header("host", "127.0.0.1:8080")
+                    .header("accept", "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(html_unauth.status(), StatusCode::OK);
+        assert_eq!(html_unauth.headers().get("vary").unwrap(), "Accept");
+
+        // Every non-health API/SSE/MCP route must deny missing, wrong, and malformed Authorization headers
         let protected: Vec<(&str, &str, Option<&str>)> = vec![
             ("GET", "/audit/verify", None),
             ("GET", "/queue", None),
@@ -1291,10 +1394,6 @@ export default definePipeline({
             ("GET", "/runs/run_missing", None),
             ("GET", "/runs/run_missing/logs", None),
             ("GET", "/runs/run_missing/events", None),
-            ("GET", "/ui", None),
-            ("GET", "/ui/runs/run_missing", None),
-            ("GET", "/ui/app.css", None),
-            ("GET", "/ui/app.js", None),
             ("POST", "/admin/gc", None),
             ("GET", "/mcp", None),
             ("POST", "/mcp", Some("{not-json")),

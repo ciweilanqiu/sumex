@@ -17,6 +17,7 @@ use tonic::Request;
 use tonic::transport::Server;
 
 const PUBLIC_ALLOWLIST: &[&str] = &["/healthz"];
+const PUBLIC_UI_SHELL_ROUTES: &[&str] = &["/ui", "/ui/runs/{run_id}", "/ui/app.css", "/ui/app.js"];
 const COMPILER_CACHE_HTTP_ROUTES: &[&str] =
     &["/cache/sccache", "/cache/sccache/", "/cache/sccache/{*key}"];
 const PROTECTED_HTTP_ROUTES: &[&str] = &[
@@ -31,10 +32,6 @@ const PROTECTED_HTTP_ROUTES: &[&str] = &[
     "/runs/{run_id}",
     "/runs/{run_id}/logs",
     "/runs/{run_id}/events",
-    "/ui",
-    "/ui/runs/{run_id}",
-    "/ui/app.css",
-    "/ui/app.js",
     "/admin/gc",
     "/admin/github/rerun",
     "/mcp",
@@ -82,6 +79,7 @@ fn static_http_route_inventory_matches_auth_matrix() {
     let mut expected = BTreeSet::new();
     for r in PUBLIC_ALLOWLIST
         .iter()
+        .chain(PUBLIC_UI_SHELL_ROUTES.iter())
         .chain(COMPILER_CACHE_HTTP_ROUTES.iter())
         .chain(PROTECTED_HTTP_ROUTES.iter())
     {
@@ -171,6 +169,45 @@ async fn http_sse_mcp_default_deny_auth_matrix() {
         .expect("GET /healthz");
     assert_eq!(health_resp.status(), reqwest::StatusCode::OK);
 
+    // Public data-free UI shell routes serve 200 without Bearer auth (with CSP),
+    // while still rejecting DNS-rebinding Host and cross-origin Origin headers with 403.
+    for path in ["/ui", "/ui/runs/run_missing", "/ui/app.css", "/ui/app.js"] {
+        let ui_resp = client
+            .get(format!("{base_url}{path}"))
+            .send()
+            .await
+            .unwrap_or_else(|e| panic!("GET {path} failed: {e}"));
+        assert_eq!(ui_resp.status(), reqwest::StatusCode::OK, "{path}");
+        assert!(ui_resp.headers().get("content-security-policy").is_some());
+        for (hdr_name, hdr_val) in [
+            ("host", "evil.example"),
+            ("origin", "https://evil.example"),
+            ("origin", "http://127.0.0.1:3000"),
+        ] {
+            let bad_resp = client
+                .get(format!("{base_url}{path}"))
+                .header(hdr_name, hdr_val)
+                .send()
+                .await
+                .unwrap_or_else(|e| panic!("GET {path} ({hdr_name}: {hdr_val}) failed: {e}"));
+            assert_eq!(
+                bad_resp.status(),
+                reqwest::StatusCode::FORBIDDEN,
+                "expected 403 for {path} with {hdr_name}: {hdr_val}"
+            );
+        }
+    }
+
+    // Unauthenticated HTML navigation on /runs/{id} returns static shell (200 + Vary: Accept).
+    let html_run_resp = client
+        .get(format!("{base_url}/runs/run_missing"))
+        .header("accept", "text/html")
+        .send()
+        .await
+        .expect("GET /runs/run_missing text/html");
+    assert_eq!(html_run_resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(html_run_resp.headers().get("vary").unwrap(), "Accept");
+
     // Every protected route must fail closed (401) across missing/empty/basic/wrong auth.
     let protected_cases: &[(&str, &str, reqwest::StatusCode)] = &[
         ("GET", "/audit/verify", reqwest::StatusCode::OK),
@@ -192,10 +229,6 @@ async fn http_sse_mcp_default_deny_auth_matrix() {
             "/runs/run_missing/events",
             reqwest::StatusCode::NOT_FOUND,
         ),
-        ("GET", "/ui", reqwest::StatusCode::OK),
-        ("GET", "/ui/runs/run_missing", reqwest::StatusCode::OK),
-        ("GET", "/ui/app.css", reqwest::StatusCode::OK),
-        ("GET", "/ui/app.js", reqwest::StatusCode::OK),
         ("POST", "/admin/gc", reqwest::StatusCode::OK),
         (
             "POST",

@@ -19,6 +19,10 @@
   --focus-dark: #f87171;
   --ok-light: #166534;
   --ok-dark: #86efac;
+  --info-light: #0f4c81;
+  --info-dark: #6cb4ff;
+  --muted-light: #475569;
+  --muted-dark: #94a3b8;
   --warn-light: #92400e;
   --warn-dark: #fcd34d;
   --err-light: #991b1b;
@@ -39,6 +43,8 @@
   --color-accent-contrast: var(--accent-contrast-light);
   --color-focus: var(--focus-light);
   --color-ok: var(--ok-light);
+  --color-info: var(--info-light);
+  --color-muted: var(--muted-light);
   --color-warn: var(--warn-light);
   --color-err: var(--err-light);
   --color-err-bg: var(--err-bg-light);
@@ -59,6 +65,8 @@
     --color-accent-contrast: var(--accent-contrast-dark);
     --color-focus: var(--focus-dark);
     --color-ok: var(--ok-dark);
+    --color-info: var(--info-dark);
+    --color-muted: var(--muted-dark);
     --color-warn: var(--warn-dark);
     --color-err: var(--err-dark);
     --color-err-bg: var(--err-bg-dark);
@@ -78,6 +86,8 @@
     --color-accent-contrast: light-dark(var(--accent-contrast-light), var(--accent-contrast-dark));
     --color-focus: light-dark(var(--focus-light), var(--focus-dark));
     --color-ok: light-dark(var(--ok-light), var(--ok-dark));
+    --color-info: light-dark(var(--info-light), var(--info-dark));
+    --color-muted: light-dark(var(--muted-light), var(--muted-dark));
     --color-warn: light-dark(var(--warn-light), var(--warn-dark));
     --color-err: light-dark(var(--err-light), var(--err-dark));
     --color-err-bg: light-dark(var(--err-bg-light), var(--err-bg-dark));
@@ -501,6 +511,30 @@ button:hover {
   color: var(--color-ok);
 }
 
+.badge-info {
+  color: var(--color-info);
+}
+
+.badge-muted {
+  color: var(--color-muted);
+}
+
+.badge-advisory {
+  color: var(--color-warn);
+  border-style: dashed;
+}
+
+.advisory-tag {
+  display: inline-block;
+  margin-inline-start: 0.4rem;
+  padding: 0.05rem 0.35rem;
+  font-size: 0.75rem;
+  font-weight: 600;
+  border-radius: 0.25rem;
+  border: 1px solid var(--color-warn);
+  color: var(--color-warn);
+}
+
 .badge-warn {
   color: var(--color-warn);
 }
@@ -522,6 +556,10 @@ button:hover {
   border-radius: 0.375rem;
   padding: 0.75rem 1rem;
   background: var(--color-surface-muted);
+}
+
+.diag-card-advisory {
+  border-inline-start-color: var(--color-warn);
 }
 
 .diag-header {

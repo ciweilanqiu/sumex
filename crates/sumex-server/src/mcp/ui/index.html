@@ -21,22 +21,22 @@
         </div>
       </div>
 
-      <div class="auth-controls" role="search" aria-label="Session authentication">
+      <form id="auth-form" class="auth-controls" aria-label="Session authentication">
         <label for="bearer-token" class="token-label">Bearer token (in memory only)</label>
-        <input id="bearer-token" type="password" autocomplete="off" spellcheck="false" aria-describedby="token-hint">
-        <button id="apply-token" type="button">Apply</button>
+        <input id="bearer-token" name="bearer_token" type="password" autocomplete="off" autocorrect="off" autocapitalize="none" spellcheck="false" aria-describedby="token-hint">
+        <button id="apply-token" type="submit">Apply</button>
         <button id="refresh-all" type="button">Refresh</button>
         <span id="token-hint" class="visually-hidden">Stored only in page memory for this tab and never written to storage or URLs.</span>
-      </div>
+      </form>
     </div>
 
     <div class="tabs-bar">
       <div id="inspector-tablist" role="tablist" aria-label="Inspector sections">
-        <button type="button" role="tab" id="tab-runs" aria-selected="true" tabindex="0">Runs</button>
-        <button type="button" role="tab" id="tab-run-detail" aria-selected="false" tabindex="-1">Run Detail</button>
-        <button type="button" role="tab" id="tab-finops" aria-selected="false" tabindex="-1">FinOps</button>
-        <button type="button" role="tab" id="tab-cluster" aria-selected="false" tabindex="-1">Cluster</button>
-        <button type="button" role="tab" id="tab-queue" aria-selected="false" tabindex="-1">Queue</button>
+        <button type="button" role="tab" id="tab-runs" aria-controls="panel-runs" aria-selected="true" tabindex="0">Runs</button>
+        <button type="button" role="tab" id="tab-run-detail" aria-controls="panel-run-detail" aria-selected="false" tabindex="-1">Run Detail</button>
+        <button type="button" role="tab" id="tab-finops" aria-controls="panel-finops" aria-selected="false" tabindex="-1">FinOps</button>
+        <button type="button" role="tab" id="tab-cluster" aria-controls="panel-cluster" aria-selected="false" tabindex="-1">Cluster</button>
+        <button type="button" role="tab" id="tab-queue" aria-controls="panel-queue" aria-selected="false" tabindex="-1">Queue</button>
       </div>
     </div>
   </header>
@@ -111,6 +111,12 @@
         <h3>Policy Evaluation</h3>
         <div id="run-policy" class="card"></div>
 
+        <h3>Provenance</h3>
+        <div id="run-provenance" class="card"></div>
+
+        <h3>Eval Verdicts</h3>
+        <div id="run-evals" class="card"></div>
+
         <h3>Steps</h3>
         <div tabindex="0" role="region" aria-labelledby="steps-table-caption" class="table-wrapper">
           <table id="steps-table" class="data-table steps-table">
@@ -129,6 +135,7 @@
             <tbody id="steps-tbody"></tbody>
           </table>
         </div>
+        <p id="steps-empty" class="empty-state" hidden>No steps recorded for this run.</p>
 
         <h3>Diagnostics</h3>
         <div id="diagnostics-list" class="diagnostics-list"></div>
@@ -162,6 +169,7 @@
             <tbody id="finops-repo-tbody"></tbody>
           </table>
         </div>
+        <p id="finops-empty" class="empty-state" hidden>No repository FinOps records available.</p>
       </div>
     </section>
 
@@ -184,6 +192,7 @@
             <tbody id="cluster-tbody"></tbody>
           </table>
         </div>
+        <p id="cluster-empty" class="empty-state" hidden>No connected workers.</p>
       </div>
     </section>
 
@@ -206,6 +215,7 @@
             <tbody id="queue-tbody"></tbody>
           </table>
         </div>
+        <p id="queue-empty" class="empty-state" hidden>No active queued patches.</p>
       </div>
     </section>
   </main>

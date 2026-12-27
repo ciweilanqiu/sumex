@@ -935,4 +935,234 @@ mod tests {
             assert_eq!(j["log"], want_log, "{rid}");
         }
     }
+
+    #[tokio::test]
+    async fn issue_364_ui_auth_oracle_free_html_and_asset_hardening() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = CasStore::open(dir.path().join("cas")).await.unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.jsonl")).unwrap();
+        let engine = Arc::new(SumexEngine::new(
+            cas.clone(),
+            Arc::new(LocalIsolatedRunner),
+            None,
+            Some("tok-364".into()),
+            audit,
+            None,
+            SecretVault::new(),
+        ));
+        cas.upsert_run(&StoredRun {
+            run_id: "r-ui-1".into(),
+            repo_id: "acme/web".into(),
+            base_commit: "deadbeef".into(),
+            virtual_tree_hash: "sha256:v".into(),
+            state: "PASSED".into(),
+            patch_to_feedback_ms: 10,
+            policy_json: r#"{"risk_level":"LOW","decision":"AUTO_MERGE","violations":[],"blast_radius_score":0.1}"#.into(),
+            steps_json: "[]".into(),
+            diagnostics_json: "[]".into(),
+            actor_id: "dev".into(),
+            actor_kind: "HUMAN".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let app = build_http_router(engine, None, None);
+
+        // Unauthenticated HTML GET /runs/{id} must return identical 200 static shell for existing and missing IDs.
+        let r_exists = app
+            .clone()
+            .oneshot(
+                Request::get("/runs/r-ui-1")
+                    .header("host", "127.0.0.1:8080")
+                    .header("accept", "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let r_missing = app
+            .clone()
+            .oneshot(
+                Request::get("/runs/r-does-not-exist")
+                    .header("host", "127.0.0.1:8080")
+                    .header("accept", "text/html")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(r_exists.status(), StatusCode::OK);
+        assert_eq!(r_missing.status(), StatusCode::OK);
+        assert_eq!(r_exists.headers().get(VARY).unwrap(), "Accept");
+        assert_eq!(r_missing.headers().get(VARY).unwrap(), "Accept");
+        assert_eq!(
+            r_exists.headers().get("content-security-policy").unwrap(),
+            UI_CSP
+        );
+        let body_exists = axum::body::to_bytes(r_exists.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let body_missing = axum::body::to_bytes(r_missing.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert_eq!(body_exists, body_missing);
+        assert_eq!(body_exists.as_ref(), INDEX_HTML.as_bytes());
+
+        // JSON requests without Bearer auth must still fail closed with 401.
+        for path in ["/runs/r-ui-1", "/runs/r-does-not-exist"] {
+            let r_json = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("host", "127.0.0.1:8080")
+                        .header("accept", "application/json")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(r_json.status(), StatusCode::UNAUTHORIZED, "{path}");
+        }
+
+        // Missing Host and cross-origin Origin must fail with 403 on public UI guard.
+        for path in ["/ui", "/runs/r-ui-1"] {
+            let no_host = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("accept", "text/html")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(no_host.status(), StatusCode::FORBIDDEN, "no Host {path}");
+
+            let bad_origin = app
+                .clone()
+                .oneshot(
+                    Request::get(path)
+                        .header("host", "127.0.0.1:8080")
+                        .header("origin", "https://evil.example")
+                        .header("accept", "text/html")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(
+                bad_origin.status(),
+                StatusCode::FORBIDDEN,
+                "bad Origin {path}"
+            );
+        }
+
+        // Rate limiter applies to public UI shell endpoints (1 burst -> second request returns 429).
+        let dir_rl = tempfile::tempdir().unwrap();
+        let cas_rl = CasStore::open(dir_rl.path().join("cas")).await.unwrap();
+        let audit_rl = AuditLog::open(dir_rl.path().join("audit.jsonl")).unwrap();
+        let eng_rl = Arc::new(
+            SumexEngine::new(
+                cas_rl,
+                Arc::new(LocalIsolatedRunner),
+                None,
+                Some("tok-rl".into()),
+                audit_rl,
+                None,
+                SecretVault::new(),
+            )
+            .with_http_security(crate::engine::HttpSecurityConfig {
+                strict_loopback_host: false,
+                allowed_hosts: vec![],
+                rate_limit_per_sec: 1,
+                rate_limit_burst: 1,
+                ..crate::engine::HttpSecurityConfig::default()
+            }),
+        );
+        let app_rl = build_http_router(eng_rl, None, None);
+        let first = app_rl
+            .clone()
+            .oneshot(
+                Request::get("/ui")
+                    .header("host", "custom.example:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let second = app_rl
+            .oneshot(
+                Request::get("/ui")
+                    .header("host", "custom.example:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.status(), StatusCode::OK);
+        assert_eq!(second.status(), StatusCode::TOO_MANY_REQUESTS);
+
+        // HTML/CSS/JS asset assertions for #364.
+        assert!(INDEX_HTML.contains(r#"<form id="auth-form" class="auth-controls""#));
+        assert!(!INDEX_HTML.contains(r#"role="search""#));
+        for (tab_id, panel_id) in [
+            ("tab-runs", "panel-runs"),
+            ("tab-run-detail", "panel-run-detail"),
+            ("tab-finops", "panel-finops"),
+            ("tab-cluster", "panel-cluster"),
+            ("tab-queue", "panel-queue"),
+        ] {
+            let needle = format!(r#"id="{tab_id}" aria-controls="{panel_id}""#);
+            assert!(
+                INDEX_HTML.contains(&needle),
+                "missing aria-controls binding: {needle}"
+            );
+        }
+        for empty_id in [
+            "runs-empty",
+            "steps-empty",
+            "finops-empty",
+            "cluster-empty",
+            "queue-empty",
+        ] {
+            assert!(
+                INDEX_HTML.contains(&format!(r#"id="{empty_id}""#)),
+                "missing empty state element: {empty_id}"
+            );
+        }
+        for needle in [
+            "stopStream()",
+            "history.pushState",
+            "policy_evaluated",
+            "diagnostics_ready",
+            "decodeURIComponent",
+            "s.advisory",
+            "blast_radius_contributors",
+            "eval_verdicts",
+            "provenance_cas_hash",
+            "provenance_bundle_cas_hash",
+            "badge-info",
+            "badge-muted",
+            "badge-advisory",
+            "diag-card-advisory",
+        ] {
+            assert!(
+                APP_JS.contains(needle),
+                "ui/app.js missing #364 feature needle: {needle}"
+            );
+        }
+        for css_needle in [
+            ".badge-info",
+            ".badge-muted",
+            ".badge-advisory",
+            ".advisory-tag",
+            ".diag-card-advisory",
+        ] {
+            assert!(
+                APP_CSS.contains(css_needle),
+                "ui/app.css missing #364 style rule: {css_needle}"
+            );
+        }
+    }
 }
