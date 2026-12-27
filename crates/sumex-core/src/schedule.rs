@@ -3,7 +3,9 @@
 use anyhow::{Context, Result};
 
 /// Minimum allowed periodic schedule interval in seconds.
-pub const MIN_SCHEDULE_INTERVAL_SECS: u64 = 1;
+pub const MIN_SCHEDULE_INTERVAL_SECS: u64 = 60;
+/// Maximum allowed distinct schedule groups per pipeline.
+pub const MAX_SCHEDULE_GROUPS: usize = 16;
 /// Maximum allowed periodic schedule interval in seconds (365 days).
 pub const MAX_SCHEDULE_INTERVAL_SECS: u64 = 31_536_000;
 

@@ -75,7 +75,7 @@ proptest! {
     fn multi_cadence_groups_and_plans_include_transitive_deps(
         min_a in 0u8..60,
         hour_a in 0u8..24,
-        interval_b in 1u64..=31_536_000,
+        interval_b in sumex_core::MIN_SCHEDULE_INTERVAL_SECS..=sumex_core::MAX_SCHEDULE_INTERVAL_SECS,
         use_top_schedule in any::<bool>(),
     ) {
         let top = use_top_schedule.then(|| ScheduleSpec {

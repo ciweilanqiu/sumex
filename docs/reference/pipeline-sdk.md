@@ -136,7 +136,7 @@ Attach a top-level `schedule` block to `definePipeline` as the default cadence f
 | Field | Type | Default | Purpose |
 | :--- | :--- | :--- | :--- |
 | `cron` | `string` | `undefined` | Standard 5-field UTC cron expression (e.g. `"20 14 * * 0"`) |
-| `interval_secs` | `number` | `undefined` | Fixed polling/execution interval in seconds (`1..=31536000`) when `cron` is omitted |
+| `interval_secs` | `number` | `undefined` | Fixed polling/execution interval in seconds (`60..=31536000`) when `cron` is omitted (up to `16` schedule groups per pipeline) |
 
 ```ts
 definePipeline({

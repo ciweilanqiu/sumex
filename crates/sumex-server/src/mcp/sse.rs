@@ -7,6 +7,7 @@ use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
 use futures::stream;
 use serde_json::{Value, json};
+use std::collections::VecDeque;
 use std::convert::Infallible;
 
 pub(super) fn pb_run_state_str(state: i32) -> &'static str {
@@ -216,11 +217,20 @@ pub(super) async fn stream_run_events_sse(
         .try_acquire_owned()
         .map_err(|_| StatusCode::TOO_MANY_REQUESTS)?;
     let idle_timeout = state.sse_idle_timeout;
-    if let Some(rx) = state.engine.subscribe_events(&run_id).await {
+    let live_sub = match state.engine.subscribe_async_run(&run_id).await {
+        Some((history, rx)) => Some((VecDeque::from(history), rx)),
+        None => state
+            .engine
+            .subscribe_events(&run_id)
+            .await
+            .map(|rx| (VecDeque::new(), rx)),
+    };
+    if let Some((pending, rx)) = live_sub {
         let engine = state.engine.clone();
         let shutdown_rx = engine.shutdown_rx();
         let sse_stream = stream::unfold(
             (
+                pending,
                 rx,
                 engine,
                 run_id,
@@ -229,71 +239,135 @@ pub(super) async fn stream_run_events_sse(
                 idle_timeout,
                 shutdown_rx,
             ),
-            |(mut rx, engine, run_id, done, permit, idle_timeout, mut shutdown_rx)| async move {
+            |(mut pending, mut rx, engine, run_id, done, permit, idle_timeout, mut shutdown_rx)| async move {
                 if done {
                     return None;
                 }
                 loop {
-                    let recv_res = tokio::select! {
-                        () = crate::engine::wait_for_shutdown(&mut shutdown_rx) => return None,
-                        res = tokio::time::timeout(idle_timeout, rx.recv()) => res,
+                    let ev = if let Some(ev) = pending.pop_front() {
+                        ev
+                    } else {
+                        let recv_res = tokio::select! {
+                            () = crate::engine::wait_for_shutdown(&mut shutdown_rx) => return None,
+                            res = tokio::time::timeout(idle_timeout, rx.recv()) => res,
+                        };
+                        match recv_res {
+                            Err(_) => {
+                                if engine.is_run_active(&run_id).await {
+                                    let hb = Event::default().event("heartbeat").data(
+                                        json!({
+                                            "run_id": run_id,
+                                            "state": "RUNNING",
+                                        })
+                                        .to_string(),
+                                    );
+                                    return Some((
+                                        Ok::<Event, Infallible>(hb),
+                                        (
+                                            pending,
+                                            rx,
+                                            engine,
+                                            run_id,
+                                            false,
+                                            permit,
+                                            idle_timeout,
+                                            shutdown_rx,
+                                        ),
+                                    ));
+                                }
+                                if let Ok(Some(run)) = engine.get_run(&run_id).await
+                                    && is_terminal_run_state(&run.state)
+                                {
+                                    return Some((
+                                        Ok::<Event, Infallible>(run_completed_sse_event(&run)),
+                                        (
+                                            pending,
+                                            rx,
+                                            engine,
+                                            run_id,
+                                            true,
+                                            permit,
+                                            idle_timeout,
+                                            shutdown_rx,
+                                        ),
+                                    ));
+                                }
+                                return None;
+                            }
+                            Ok(Ok(ev)) => ev,
+                            Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
+                                if let Ok(Some(run)) = engine.get_run(&run_id).await
+                                    && is_terminal_run_state(&run.state)
+                                {
+                                    return Some((
+                                        Ok::<Event, Infallible>(run_completed_sse_event(&run)),
+                                        (
+                                            pending,
+                                            rx,
+                                            engine,
+                                            run_id,
+                                            true,
+                                            permit,
+                                            idle_timeout,
+                                            shutdown_rx,
+                                        ),
+                                    ));
+                                }
+                                continue;
+                            }
+                            Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                                if let Ok(Some(run)) = engine.get_run(&run_id).await
+                                    && is_terminal_run_state(&run.state)
+                                {
+                                    return Some((
+                                        Ok::<Event, Infallible>(run_completed_sse_event(&run)),
+                                        (
+                                            pending,
+                                            rx,
+                                            engine,
+                                            run_id,
+                                            true,
+                                            permit,
+                                            idle_timeout,
+                                            shutdown_rx,
+                                        ),
+                                    ));
+                                }
+                                return None;
+                            }
+                        }
                     };
-                    match recv_res {
-                        Err(_) => return None,
-                        Ok(Ok(ev)) => {
-                            let terminal = matches!(
-                                ev.payload,
-                                Some(crate::engine::pb::run_event::Payload::RunCompleted(_))
-                            );
-                            let bundle_hash = if terminal {
-                                engine
-                                    .get_run(&run_id)
-                                    .await
-                                    .ok()
-                                    .flatten()
-                                    .and_then(|r| r.provenance_bundle_cas_hash)
-                            } else {
-                                None
-                            };
-                            if let Some((ev_name, data)) =
-                                run_event_to_sse_with_bundle(&ev, bundle_hash.as_deref())
-                            {
-                                let event = Event::default().event(ev_name).data(data);
-                                return Some((
-                                    Ok::<Event, Infallible>(event),
-                                    (
-                                        rx,
-                                        engine,
-                                        run_id,
-                                        terminal,
-                                        permit,
-                                        idle_timeout,
-                                        shutdown_rx,
-                                    ),
-                                ));
-                            }
-                        }
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {
-                            if let Ok(Some(run)) = engine.get_run(&run_id).await
-                                && is_terminal_run_state(&run.state)
-                            {
-                                return Some((
-                                    Ok::<Event, Infallible>(run_completed_sse_event(&run)),
-                                    (rx, engine, run_id, true, permit, idle_timeout, shutdown_rx),
-                                ));
-                            }
-                        }
-                        Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
-                            if let Ok(Some(run)) = engine.get_run(&run_id).await
-                                && is_terminal_run_state(&run.state)
-                            {
-                                return Some((
-                                    Ok::<Event, Infallible>(run_completed_sse_event(&run)),
-                                    (rx, engine, run_id, true, permit, idle_timeout, shutdown_rx),
-                                ));
-                            }
-                            return None;
-                        }
+                    let terminal = matches!(
+                        ev.payload,
+                        Some(crate::engine::pb::run_event::Payload::RunCompleted(_))
+                    );
+                    let bundle_hash = if terminal {
+                        engine
+                            .get_run(&run_id)
+                            .await
+                            .ok()
+                            .flatten()
+                            .and_then(|r| r.provenance_bundle_cas_hash)
+                    } else {
+                        None
+                    };
+                    if let Some((ev_name, data)) =
+                        run_event_to_sse_with_bundle(&ev, bundle_hash.as_deref())
+                    {
+                        let event = Event::default().event(ev_name).data(data);
+                        return Some((
+                            Ok::<Event, Infallible>(event),
+                            (
+                                pending,
+                                rx,
+                                engine,
+                                run_id,
+                                terminal,
+                                permit,
+                                idle_timeout,
+                                shutdown_rx,
+                            ),
+                        ));
                     }
                 }
             },

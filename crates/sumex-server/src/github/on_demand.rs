@@ -428,9 +428,8 @@ mod tests {
                     step("eval-opt", { command: ["true"], stage: "eval", on_demand: true }),
                     step("pm-opt", { command: ["true"], stage: "post_merge", on_demand: true }),
                     step("rel-opt", { command: ["true"], stage: "release", on_demand: true }),
-                    step("pre-via-pm", { command: ["true"], stage: "pre_pr", on_demand: true, depends_on: ["pm-base"] }),
-                    step("pre-via-rel", { command: ["true"], stage: "pre_pr", on_demand: true, depends_on: ["rel-base"] }),
-                    step("pre-via-sched", { command: ["true"], stage: "pre_pr", on_demand: true, depends_on: ["sched-base"] }),
+                    step("eval-via-pm", { command: ["true"], stage: "eval", on_demand: true, depends_on: ["pm-base"] }),
+                    step("sched-via-sched", { command: ["true"], stage: "scheduled", on_demand: true, depends_on: ["sched-base"] }),
                 ],
             });
         "#;
@@ -442,14 +441,24 @@ mod tests {
         );
         assert!(resolve_on_demand_target_steps(&dag, &["pm-opt".into()]).is_err());
         assert!(resolve_on_demand_target_steps(&dag, &["rel-opt".into()]).is_err());
-        let pm_err = resolve_on_demand_target_steps(&dag, &["pre-via-pm".into()]).unwrap_err();
+        let pm_err = resolve_on_demand_target_steps(&dag, &["eval-via-pm".into()]).unwrap_err();
         assert!(pm_err.contains("pm-base") && pm_err.contains("post_merge"));
-        let rel_err = resolve_on_demand_target_steps(&dag, &["pre-via-rel".into()]).unwrap_err();
+        let ts_rel_dep = r#"
+            import { definePipeline, step } from "@sumex/sdk";
+            export default definePipeline({
+                name: "release-dep-rejected",
+                steps: [
+                    step("rel-base", { command: ["true"], stage: "release" }),
+                    step("pre-via-rel", { command: ["true"], stage: "pre_pr", on_demand: true, depends_on: ["rel-base"] }),
+                ],
+            });
+        "#;
+        let rel_err = evaluate_pipeline_ts(ts_rel_dep).unwrap_err().to_string();
         assert!(rel_err.contains("rel-base") && rel_err.contains("release"));
-        // Scheduled non-on-demand transitive dependency remains allowed when requested step is pre_pr/on_demand.
+        // Scheduled non-on-demand transitive dependency remains allowed when requested step is scheduled/on_demand.
         assert_eq!(
-            resolve_on_demand_target_steps(&dag, &["pre-via-sched".into()]).unwrap(),
-            vec!["sched-base", "pre-via-sched"]
+            resolve_on_demand_target_steps(&dag, &["sched-via-sched".into()]).unwrap(),
+            vec!["sched-base", "sched-via-sched"]
         );
     }
 }

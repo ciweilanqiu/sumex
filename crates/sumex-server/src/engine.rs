@@ -639,6 +639,28 @@ impl SumexEngine {
             .map(|tx| tx.subscribe())
     }
 
+    /// Returns `true` while `run_id` is still active (in `async_runs` non-terminal state or live `events`).
+    pub async fn is_run_active(&self, run_id: &str) -> bool {
+        let async_entry = self
+            .async_runs
+            .runs
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(run_id)
+            .cloned();
+        if let Some(entry) = async_entry {
+            let state = entry.lock().await.state.clone();
+            return !matches!(
+                state.as_str(),
+                "PASSED" | "FAILED" | "BLOCKED_BY_POLICY" | "CANCELLED"
+            );
+        }
+        self.events
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(run_id)
+    }
+
     pub async fn get_run(&self, run_id: &str) -> Result<Option<RunResult>> {
         let Some(stored) = self.cas.get_run(run_id).await? else {
             return Ok(None);

@@ -378,6 +378,7 @@ test("step() and definePipeline() validate multi-cadence schedules across ESM an
       { cron: "" },
       { cron: "0 3 *" },
       { interval_secs: 0 },
+      { interval_secs: 59 },
       { interval_secs: 31536001 },
       { interval_secs: 1.5 },
     ]) {

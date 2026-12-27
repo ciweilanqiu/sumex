@@ -41,9 +41,27 @@ struct ScheduledTarget {
     repo_path: PathBuf,
     base_commit: String,
     pipeline_ts: String,
+    mirror_lock: Option<Arc<tokio::sync::Mutex<()>>>,
 }
 
 const MAX_CRON_LOOKBACK_MINS: u64 = 1440;
+const IDLE_TICK_PERSIST_INTERVAL_SECS: u64 = 60;
+
+fn should_persist_tick_watermark(
+    launched: usize,
+    pruned: bool,
+    last_persisted_secs: Option<u64>,
+    now_unix_secs: u64,
+) -> bool {
+    launched > 0
+        || pruned
+        || last_persisted_secs
+            .is_none_or(|p| now_unix_secs.saturating_sub(p) >= IDLE_TICK_PERSIST_INTERVAL_SECS)
+}
+
+fn is_transient_scheduler_abort(err: &anyhow::Error) -> bool {
+    crate::engine::is_overloaded_error(err) || crate::engine::is_run_cancelled_error(err)
+}
 
 struct InFlightGuard {
     key: Option<String>,
@@ -151,14 +169,15 @@ pub(crate) fn schedule_state_key(target_key: &str, group_id: &str) -> String {
 
 pub(crate) fn is_schedule_key_active(
     state_key: &str,
-    active_target_keys: &HashSet<String>,
+    active_state_keys: &HashSet<String>,
+    unparsed_target_keys: &HashSet<String>,
     in_flight: &HashSet<String>,
 ) -> bool {
-    if in_flight.contains(state_key) {
+    if in_flight.contains(state_key) || active_state_keys.contains(state_key) {
         return true;
     }
     let base_key = state_key.split_once("::").map_or(state_key, |(k, _)| k);
-    active_target_keys.contains(base_key)
+    unparsed_target_keys.contains(base_key)
 }
 
 async fn persist_scheduler_state(
@@ -231,6 +250,7 @@ pub struct PipelineScheduler {
     state_path: Option<PathBuf>,
     state_persist_lock: Arc<Mutex<()>>,
     last_tick_unix_secs: Arc<Mutex<Option<u64>>>,
+    last_persisted_tick_secs: Arc<Mutex<Option<u64>>>,
     last_cron_minute: Arc<Mutex<HashMap<String, u64>>>,
     last_interval_secs: Arc<Mutex<HashMap<String, u64>>>,
     in_flight: Arc<Mutex<HashSet<String>>>,
@@ -252,6 +272,7 @@ impl PipelineScheduler {
             state_path: None,
             state_persist_lock: Arc::new(Mutex::new(())),
             last_tick_unix_secs: Arc::new(Mutex::new(None)),
+            last_persisted_tick_secs: Arc::new(Mutex::new(None)),
             last_cron_minute: Arc::new(Mutex::new(HashMap::new())),
             last_interval_secs: Arc::new(Mutex::new(HashMap::new())),
             in_flight: Arc::new(Mutex::new(HashSet::new())),
@@ -273,6 +294,8 @@ impl PipelineScheduler {
                 Ok(bytes) => match serde_json::from_slice::<SchedulerPersistedState>(&bytes) {
                     Ok(state) => {
                         self.last_tick_unix_secs = Arc::new(Mutex::new(state.last_tick_unix_secs));
+                        self.last_persisted_tick_secs =
+                            Arc::new(Mutex::new(state.last_tick_unix_secs));
                         self.last_cron_minute = Arc::new(Mutex::new(state.last_cron_minute));
                         self.last_interval_secs = Arc::new(Mutex::new(state.last_interval_secs));
                     }
@@ -382,15 +405,7 @@ impl PipelineScheduler {
             t.last_tick_unix_ms = now_unix_secs * 1000;
         }
 
-        let prev_tick_secs = {
-            let mut guard = self.last_tick_unix_secs.lock().await;
-            let prev = *guard;
-            *guard = Some(match prev {
-                Some(p) => p.max(now_unix_secs),
-                None => now_unix_secs,
-            });
-            prev
-        };
+        let prev_tick_secs = *self.last_tick_unix_secs.lock().await;
 
         let now_min = now_unix_secs / 60;
         let start_min = match prev_tick_secs {
@@ -455,6 +470,7 @@ impl PipelineScheduler {
                             repo_path: path,
                             base_commit,
                             pipeline_ts,
+                            mirror_lock: lock.clone(),
                         });
                     }
                 }
@@ -468,21 +484,11 @@ impl PipelineScheduler {
             .context("discover_targets task failed")?
         };
 
-        {
-            let active_keys: HashSet<String> = targets.iter().map(|t| t.key.clone()).collect();
-            let in_flight_snapshot = self.in_flight.lock().await.clone();
-            self.last_cron_minute
-                .lock()
-                .await
-                .retain(|k, _| is_schedule_key_active(k, &active_keys, &in_flight_snapshot));
-            self.last_interval_secs
-                .lock()
-                .await
-                .retain(|k, _| is_schedule_key_active(k, &active_keys, &in_flight_snapshot));
-        }
-
-        let mut launched = 0usize;
-
+        // First pass: evaluate pipelines so retired group_id watermarks can be pruned safely
+        // while preserving keys belonging to targets with transient parse errors.
+        let mut active_state_keys: HashSet<String> = HashSet::new();
+        let mut unparsed_target_keys: HashSet<String> = HashSet::new();
+        let mut evaluated_targets = Vec::with_capacity(targets.len());
         for target in targets {
             let dag = match self
                 .engine
@@ -493,14 +499,50 @@ impl PipelineScheduler {
                 Err(e) => {
                     let redacted_err = self.engine.redact_str(&format!("{e:#}"));
                     warn!(repo = %target.repo_id, error = %redacted_err, "skipping scheduled check due to invalid pipeline.ts");
+                    unparsed_target_keys.insert(target.key);
                     continue;
                 }
             };
             let groups = dag.resolved_schedule_groups();
-            if groups.is_empty() {
-                continue;
+            for group in &groups {
+                active_state_keys.insert(schedule_state_key(&target.key, &group.group_id));
             }
+            if !groups.is_empty() {
+                evaluated_targets.push((target, dag, groups));
+            }
+        }
 
+        let pruned_any = {
+            let in_flight_snapshot = self.in_flight.lock().await.clone();
+            let mut cron_map = self.last_cron_minute.lock().await;
+            let cron_before = cron_map.len();
+            cron_map.retain(|k, _| {
+                is_schedule_key_active(
+                    k,
+                    &active_state_keys,
+                    &unparsed_target_keys,
+                    &in_flight_snapshot,
+                )
+            });
+            let cron_after = cron_map.len();
+            drop(cron_map);
+            let mut iv_map = self.last_interval_secs.lock().await;
+            let iv_before = iv_map.len();
+            iv_map.retain(|k, _| {
+                is_schedule_key_active(
+                    k,
+                    &active_state_keys,
+                    &unparsed_target_keys,
+                    &in_flight_snapshot,
+                )
+            });
+            let iv_after = iv_map.len();
+            cron_before != cron_after || iv_before != iv_after
+        };
+
+        let mut launched = 0usize;
+
+        for (target, dag, groups) in evaluated_targets {
             for group in groups {
                 let state_key = schedule_state_key(&target.key, &group.group_id);
                 if self.in_flight.lock().await.contains(&state_key) {
@@ -551,20 +593,18 @@ impl PipelineScheduler {
                     continue;
                 }
 
-                let (stages, target_steps) = if group.step_ids.is_empty() {
-                    (vec![Stage::PrePr], vec![])
-                } else {
-                    match dag.plan_for_step_ids(&group.step_ids) {
-                        Ok(waves) => {
-                            let steps: Vec<String> = waves.into_iter().flatten().collect();
-                            (vec![Stage::Scheduled], steps)
-                        }
-                        Err(e) => {
-                            let redacted_err = self.engine.redact_str(&format!("{e:#}"));
-                            warn!(repo = %target.repo_id, schedule_group = %group.group_id, error = %redacted_err, "failed planning scheduled step subset");
-                            continue;
-                        }
+                let target_steps = match dag.plan_for_schedule_group(&group) {
+                    Ok(waves) => waves.into_iter().flatten().collect::<Vec<String>>(),
+                    Err(e) => {
+                        let redacted_err = self.engine.redact_str(&format!("{e:#}"));
+                        warn!(repo = %target.repo_id, schedule_group = %group.group_id, error = %redacted_err, "failed planning scheduled step subset");
+                        continue;
                     }
+                };
+                let stages = if group.step_ids.is_empty() {
+                    vec![Stage::PrePr]
+                } else {
+                    vec![Stage::Scheduled]
                 };
 
                 {
@@ -573,13 +613,17 @@ impl PipelineScheduler {
                         continue;
                     }
                 }
-                if let Some(m) = matched_cron_min {
-                    self.last_cron_minute
+                let prev_cron_min = if let Some(m) = matched_cron_min {
+                    let prev = self
+                        .last_cron_minute
                         .lock()
                         .await
                         .insert(state_key.clone(), m);
                     self.persist_state_if_configured().await;
-                }
+                    prev
+                } else {
+                    None
+                };
 
                 info!(
                     repo = %target.repo_id,
@@ -605,6 +649,7 @@ impl PipelineScheduler {
                 let repo_id = target.repo_id.clone();
                 let base_commit = target.base_commit.clone();
                 let repo_path = target.repo_path.clone();
+                let target_mirror_lock = target.mirror_lock.clone();
 
                 tokio::spawn(async move {
                     let guard = InFlightGuard::new(
@@ -616,7 +661,7 @@ impl PipelineScheduler {
                     let exec_start = Instant::now();
 
                     let exec_res = engine
-                        .execute_patch_in_dir(
+                        .execute_patch_with_options(
                             PatchSubmission {
                                 repo_id: repo_id.clone(),
                                 base_commit,
@@ -635,7 +680,8 @@ impl PipelineScheduler {
                                 speculative_queue: false,
                                 preapplied_diff: false,
                             },
-                            repo_path,
+                            build_scheduled_exec_options(repo_path, target_mirror_lock),
+                            None,
                         )
                         .await;
 
@@ -647,7 +693,40 @@ impl PipelineScheduler {
                         wall_now_secs,
                         elapsed_secs,
                     );
-                    if is_interval_run {
+                    let transient_abort =
+                        exec_res.as_ref().is_err_and(is_transient_scheduler_abort);
+                    if transient_abort {
+                        if let Some(m) = matched_cron_min {
+                            let mut cron_map = last_cron_minute.lock().await;
+                            if cron_map.get(&state_key).copied() == Some(m) {
+                                match prev_cron_min {
+                                    Some(prev) => {
+                                        cron_map.insert(state_key.clone(), prev);
+                                    }
+                                    None => {
+                                        cron_map.remove(&state_key);
+                                    }
+                                }
+                                let retry_secs = m.saturating_mul(60);
+                                let mut tick_guard = last_tick_unix_secs.lock().await;
+                                *tick_guard = Some(match *tick_guard {
+                                    Some(cur) => cur.min(retry_secs),
+                                    None => retry_secs,
+                                });
+                            }
+                            drop(cron_map);
+                            if let Some(path) = state_path {
+                                persist_scheduler_state(
+                                    path,
+                                    state_persist_lock,
+                                    last_tick_unix_secs,
+                                    last_cron_minute,
+                                    last_interval_secs,
+                                )
+                                .await;
+                            }
+                        }
+                    } else if is_interval_run {
                         last_interval_secs
                             .lock()
                             .await
@@ -691,7 +770,31 @@ impl PipelineScheduler {
             }
         }
 
+        {
+            let mut guard = self.last_tick_unix_secs.lock().await;
+            *guard = Some(match *guard {
+                Some(p) => p.max(now_unix_secs),
+                None => now_unix_secs,
+            });
+        }
+        let last_persisted = *self.last_persisted_tick_secs.lock().await;
+        if should_persist_tick_watermark(launched, pruned_any, last_persisted, now_unix_secs) {
+            self.persist_state_if_configured().await;
+            *self.last_persisted_tick_secs.lock().await = Some(now_unix_secs);
+        }
+
         Ok(launched)
+    }
+}
+
+fn build_scheduled_exec_options(
+    repo_path: PathBuf,
+    mirror_lock: Option<Arc<tokio::sync::Mutex<()>>>,
+) -> crate::engine::TrustedExecutionOptions {
+    crate::engine::TrustedExecutionOptions {
+        trusted_base_repo: Some(repo_path),
+        materialize_lock: mirror_lock,
+        ..Default::default()
     }
 }
 
@@ -727,6 +830,7 @@ fn discover_targets_blocking(
                     repo_path: root.to_path_buf(),
                     base_commit: git_rev_parse_head(root),
                     pipeline_ts: ts,
+                    mirror_lock: None,
                 });
             }
         } else {
@@ -743,6 +847,7 @@ fn discover_targets_blocking(
                             repo_path: path.clone(),
                             base_commit: git_rev_parse_head(&path),
                             pipeline_ts: ts,
+                            mirror_lock: None,
                         });
                     }
                 }
@@ -776,6 +881,7 @@ fn discover_targets_blocking(
                     repo_path: path.clone(),
                     base_commit: head_sha,
                     pipeline_ts: ts,
+                    mirror_lock: None,
                 });
             }
         }
@@ -1113,7 +1219,7 @@ export default definePipeline({{
             r#"import { definePipeline, step } from "@sumex/sdk";
 export default definePipeline({
   name: "iv-cooldown",
-  schedule: { interval_secs: 2 },
+  schedule: { interval_secs: 60 },
   steps: [step("slow_iv", { cache_policy: "disabled", command: ["sleep", "1.1"] })]
 });"#,
         )
@@ -1158,15 +1264,15 @@ export default definePipeline({
         scheduler.wait_for_idle().await;
         assert_eq!(scheduler.telemetry.read().await.triggered_runs, 4);
 
-        // `iv-cooldown` took 1.1s (completed at ts_0430 + 1s). With `interval_secs = 2`,
-        // ticking at `ts_0430 + 2` (only 1s after completion!) MUST NOT re-fire,
-        // while ticking at `ts_0430 + 3` (2s after completion) DOES re-fire!
+        // `iv-cooldown` took 1.1s (completed at ts_0430 + 1s). With `interval_secs = 60`,
+        // ticking at `ts_0430 + 60` (only 59s after completion!) MUST NOT re-fire,
+        // while ticking at `ts_0430 + 61` (60s after completion) DOES re-fire!
         assert_eq!(
-            scheduler.tick_at(ts_0430 + 2).await.unwrap(),
+            scheduler.tick_at(ts_0430 + 60).await.unwrap(),
             0,
             "interval cooldown must measure from completion timestamp, not start-of-tick"
         );
-        assert_eq!(scheduler.tick_at(ts_0430 + 3).await.unwrap(), 1);
+        assert_eq!(scheduler.tick_at(ts_0430 + 61).await.unwrap(), 1);
         scheduler.wait_for_idle().await;
         assert_eq!(scheduler.telemetry.read().await.triggered_runs, 5);
     }
@@ -1707,22 +1813,43 @@ export default definePipeline({
             schedule_state_key("/repo/a", "cron:0 3 * * *"),
             "/repo/a::cron:0 3 * * *"
         );
-        let active = HashSet::from(["/repo/a".to_string()]);
+        let active_states = HashSet::from(["/repo/a::cron:0 3 * * *".to_string()]);
+        let unparsed = HashSet::from(["/repo/unparsed".to_string()]);
         let inflight = HashSet::from(["/repo/b::interval:60".to_string()]);
-        assert!(is_schedule_key_active("/repo/a", &active, &inflight));
+        assert!(!is_schedule_key_active(
+            "/repo/a",
+            &active_states,
+            &unparsed,
+            &inflight
+        ));
         assert!(is_schedule_key_active(
             "/repo/a::cron:0 3 * * *",
-            &active,
+            &active_states,
+            &unparsed,
+            &inflight
+        ));
+        assert!(!is_schedule_key_active(
+            "/repo/a::cron:0 9 * * *",
+            &active_states,
+            &unparsed,
+            &inflight
+        ));
+        assert!(is_schedule_key_active(
+            "/repo/unparsed::cron:0 3 * * *",
+            &active_states,
+            &unparsed,
             &inflight
         ));
         assert!(is_schedule_key_active(
             "/repo/b::interval:60",
-            &active,
+            &active_states,
+            &unparsed,
             &inflight
         ));
         assert!(!is_schedule_key_active(
             "/repo/deleted::cron:0 3 * * *",
-            &active,
+            &active_states,
+            &unparsed,
             &inflight
         ));
 
@@ -1900,5 +2027,231 @@ export default definePipeline({
             sun_steps,
             vec![vec!["iv-smoke"], vec!["prep", "weekly-sweep"]]
         );
+    }
+
+    #[tokio::test]
+    async fn issue_362_scheduler_idle_persist_rollback_group_prune_and_materialize_lock() {
+        // 1. Pure helper checks.
+        assert!(should_persist_tick_watermark(0, false, None, 1_000));
+        assert!(!should_persist_tick_watermark(0, false, Some(1_000), 1_059));
+        assert!(should_persist_tick_watermark(0, false, Some(1_000), 1_060));
+        assert!(should_persist_tick_watermark(1, false, Some(1_000), 1_005));
+        assert!(should_persist_tick_watermark(0, true, Some(1_000), 1_005));
+        assert!(is_transient_scheduler_abort(&anyhow::Error::new(
+            crate::engine::ServerOverloadedError
+        )));
+        assert!(is_transient_scheduler_abort(&anyhow::Error::new(
+            crate::engine::RunCancelledError {
+                reason: "shut".into()
+            }
+        )));
+        assert!(!is_transient_scheduler_abort(&anyhow::anyhow!("boom")));
+
+        let probe_lock = Arc::new(tokio::sync::Mutex::new(()));
+        assert!(
+            build_scheduled_exec_options(PathBuf::from("/tmp/r"), Some(probe_lock))
+                .materialize_lock
+                .is_some()
+        );
+        assert!(
+            build_scheduled_exec_options(PathBuf::from("/tmp/r"), None)
+                .materialize_lock
+                .is_none()
+        );
+
+        // 2. Idle tick persistence (throttled < 60s, persisted at >= 60s) + restart catches missed cron.
+        let dir = tempfile::tempdir().unwrap();
+        let repos_root = dir.path().join("repos");
+        let repo = repos_root.join("svc");
+        std::fs::create_dir_all(repo.join(".sumex")).unwrap();
+        std::fs::write(
+            repo.join(".sumex/pipeline.ts"),
+            r#"import { definePipeline, step } from "@sumex/sdk";
+export default definePipeline({
+  name: "idle-persist",
+  steps: [
+    step("nightly", {
+      stage: "scheduled",
+      schedule: { cron: "0 3 * * *" },
+      cache_policy: "disabled",
+      command: ["true"],
+    }),
+  ],
+});"#,
+        )
+        .unwrap();
+        let cas = CasStore::open(dir.path().join("cas")).await.unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.jsonl")).unwrap();
+        let engine = Arc::new(
+            SumexEngine::new(
+                cas,
+                Arc::new(LocalIsolatedRunner),
+                Some(repos_root.clone()),
+                None,
+                audit,
+                None,
+                SecretVault::new(),
+            )
+            .with_max_concurrent_runs(1),
+        );
+        let state_path = dir.path().join("sched_state.json");
+        let sched = PipelineScheduler::new(engine.clone(), Some(repos_root.clone()), None)
+            .with_state_path(state_path.clone());
+        let ts_0258 = 20_528 * 86_400 + 2 * 3600 + 58 * 60;
+        assert_eq!(sched.tick_at(ts_0258).await.unwrap(), 0);
+        let saved_1: SchedulerPersistedState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved_1.last_tick_unix_secs, Some(ts_0258));
+
+        // Throttled idle tick at +59s does not overwrite persisted file watermark.
+        assert_eq!(sched.tick_at(ts_0258 + 59).await.unwrap(), 0);
+        let saved_2: SchedulerPersistedState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved_2.last_tick_unix_secs, Some(ts_0258));
+
+        // Idle tick at +60s persists updated watermark.
+        assert_eq!(sched.tick_at(ts_0258 + 60).await.unwrap(), 0);
+        let saved_3: SchedulerPersistedState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved_3.last_tick_unix_secs, Some(ts_0258 + 60));
+
+        // Restart at 03:05 catches missed 03:00 cron window using persisted idle watermark.
+        let restarted = PipelineScheduler::new(engine.clone(), Some(repos_root.clone()), None)
+            .with_state_path(state_path.clone());
+        let ts_0305 = 20_528 * 86_400 + 3 * 3600 + 5 * 60;
+        let permit = engine.try_acquire_run_permit_for_test().unwrap();
+        assert_eq!(restarted.tick_at(ts_0305).await.unwrap(), 1);
+        restarted.wait_for_idle().await;
+        // Overload must roll back cron watermark so re-ticking after release executes it.
+        assert!(
+            restarted.last_cron_minute.lock().await.is_empty(),
+            "overloaded cron run must roll back last_cron_minute"
+        );
+        drop(permit);
+        assert_eq!(restarted.tick_at(ts_0305).await.unwrap(), 1);
+        restarted.wait_for_idle().await;
+        assert_eq!(restarted.telemetry.read().await.triggered_runs, 1);
+
+        // 3. Retired group_id keys are pruned independently when pipeline cadence changes
+        //    and immediately persist the updated watermark even within the 60s idle throttle.
+        let key_base = canonical_target_key(&repo).1;
+        restarted
+            .last_cron_minute
+            .lock()
+            .await
+            .insert(schedule_state_key(&key_base, "cron:0 9 * * *"), 100);
+        assert_eq!(restarted.tick_at(ts_0305 + 10).await.unwrap(), 0);
+        assert!(
+            !restarted
+                .last_cron_minute
+                .lock()
+                .await
+                .contains_key(&schedule_state_key(&key_base, "cron:0 9 * * *"))
+        );
+        let saved_prune_cron: SchedulerPersistedState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved_prune_cron.last_tick_unix_secs, Some(ts_0305 + 10));
+
+        restarted
+            .last_interval_secs
+            .lock()
+            .await
+            .insert(schedule_state_key(&key_base, "interval:600"), 100);
+        assert_eq!(restarted.tick_at(ts_0305 + 20).await.unwrap(), 0);
+        assert!(
+            !restarted
+                .last_interval_secs
+                .lock()
+                .await
+                .contains_key(&schedule_state_key(&key_base, "interval:600"))
+        );
+        let saved_prune_iv: SchedulerPersistedState =
+            serde_json::from_slice(&std::fs::read(&state_path).unwrap()).unwrap();
+        assert_eq!(saved_prune_iv.last_tick_unix_secs, Some(ts_0305 + 20));
+
+        // 4. Overload does not advance last_interval_secs.
+        let iv_root = dir.path().join("iv_repos");
+        let iv_repo = iv_root.join("iv");
+        std::fs::create_dir_all(iv_repo.join(".sumex")).unwrap();
+        std::fs::write(
+            iv_repo.join(".sumex/pipeline.ts"),
+            r#"import { definePipeline, step } from "@sumex/sdk";
+export default definePipeline({
+  name: "iv-overload",
+  schedule: { interval_secs: 3600 },
+  steps: [step("ok", { cache_policy: "disabled", command: ["true"] })]
+});"#,
+        )
+        .unwrap();
+        let iv_sched = PipelineScheduler::new(engine.clone(), Some(iv_root), None);
+        let permit2 = engine.try_acquire_run_permit_for_test().unwrap();
+        assert_eq!(iv_sched.tick_at(ts_0305).await.unwrap(), 1);
+        iv_sched.wait_for_idle().await;
+        assert!(
+            iv_sched.last_interval_secs.lock().await.is_empty(),
+            "overloaded interval run must not advance last_interval_secs"
+        );
+        drop(permit2);
+        assert_eq!(iv_sched.tick_at(ts_0305 + 1).await.unwrap(), 1);
+        iv_sched.wait_for_idle().await;
+        assert_eq!(iv_sched.telemetry.read().await.triggered_runs, 1);
+
+        // 5. Mirror lock held during materialization, released before slow step completes.
+        let src = dir.path().join("src_lock");
+        let mirrors_dir = dir.path().join("mirrors_lock");
+        std::fs::create_dir_all(src.join(".sumex")).unwrap();
+        std::fs::write(
+            src.join(".sumex/pipeline.ts"),
+            r#"import { definePipeline, step } from "@sumex/sdk";
+export default definePipeline({
+  name: "mirror-lock",
+  schedule: { interval_secs: 60 },
+  steps: [step("slow", { cache_policy: "disabled", command: ["sleep", "0.4"] })]
+});"#,
+        )
+        .unwrap();
+        let run_git = |cwd: &Path, args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(cwd)
+                .args(args)
+                .output()
+                .expect("git");
+            assert!(out.status.success());
+        };
+        run_git(&src, &["init", "-b", "main"]);
+        run_git(&src, &["config", "user.email", "t@sumex.local"]);
+        run_git(&src, &["config", "user.name", "Sumex"]);
+        run_git(&src, &["add", "."]);
+        run_git(&src, &["commit", "-m", "init"]);
+        std::fs::create_dir_all(&mirrors_dir).unwrap();
+        let bare = mirrors_dir.join("acme__lock.git");
+        let out = Command::new("git")
+            .args([
+                "clone",
+                "--bare",
+                &src.to_string_lossy(),
+                &bare.to_string_lossy(),
+            ])
+            .output()
+            .expect("git clone --bare");
+        assert!(out.status.success());
+
+        let mirror_locks: SharedMirrorLocks = Arc::new(std::sync::Mutex::new(HashMap::new()));
+        let lock_sched = PipelineScheduler::new(engine, None, Some(mirrors_dir))
+            .with_mirror_locks(mirror_locks.clone());
+        assert_eq!(lock_sched.tick_at(ts_0305).await.unwrap(), 1);
+        // Mirror lock must become acquirable well before the 400ms sleep step completes.
+        let lock_arc = get_or_create_mirror_lock(&mirror_locks, "acme/lock");
+        let acquired = tokio::time::timeout(Duration::from_millis(250), lock_arc.lock())
+            .await
+            .expect("materialize_lock must be released before slow step execution finishes");
+        assert_eq!(
+            lock_sched.telemetry.read().await.triggered_runs,
+            0,
+            "lock must be released while slow step is still running"
+        );
+        drop(acquired);
+        lock_sched.wait_for_idle().await;
+        assert_eq!(lock_sched.telemetry.read().await.triggered_runs, 1);
     }
 }

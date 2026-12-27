@@ -77,6 +77,7 @@ pub(crate) struct TrustedExecutionOptions {
     pub authoritative_trunk_push: bool,
     pub allow_provenance_signing: bool,
     pub extra_policy_violations: Vec<String>,
+    pub materialize_lock: Option<std::sync::Arc<tokio::sync::Mutex<()>>>,
 }
 
 /// Parses a stage filter string (`""` -> `[PrePr]`, `"all"`/`"*"` -> `[]`, or comma-separated stages).

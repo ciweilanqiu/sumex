@@ -3633,6 +3633,7 @@ impl GitHubPoller {
                     authoritative_trunk_push: false,
                     allow_provenance_signing: false,
                     extra_policy_violations: vec![],
+                    materialize_lock: None,
                 },
             ));
             let mut watch_fut = std::pin::pin!(async {
