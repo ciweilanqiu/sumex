@@ -9,8 +9,8 @@
   const tabs = Array.from(document.querySelectorAll('[role="tab"]'));
   const panels = Array.from(document.querySelectorAll('[role="tabpanel"]'));
 
+  const authForm = document.getElementById("auth-form");
   const tokenInput = document.getElementById("bearer-token");
-  const applyTokenBtn = document.getElementById("apply-token");
   const refreshAllBtn = document.getElementById("refresh-all");
   const statusBanner = document.getElementById("status-banner");
   const errorBanner = document.getElementById("error-banner");
@@ -26,17 +26,23 @@
   const streamToggleBtn = document.getElementById("stream-toggle");
   const runSummary = document.getElementById("run-summary");
   const runPolicy = document.getElementById("run-policy");
+  const runProvenance = document.getElementById("run-provenance");
+  const runEvals = document.getElementById("run-evals");
   const stepsTbody = document.getElementById("steps-tbody");
+  const stepsEmpty = document.getElementById("steps-empty");
   const diagnosticsList = document.getElementById("diagnostics-list");
   const logMeta = document.getElementById("log-meta");
   const logViewer = document.getElementById("log-viewer");
 
   const finopsMetrics = document.getElementById("finops-metrics");
   const finopsRepoTbody = document.getElementById("finops-repo-tbody");
+  const finopsEmpty = document.getElementById("finops-empty");
   const clusterSummary = document.getElementById("cluster-summary");
   const clusterTbody = document.getElementById("cluster-tbody");
+  const clusterEmpty = document.getElementById("cluster-empty");
   const queueSummary = document.getElementById("queue-summary");
   const queueTbody = document.getElementById("queue-tbody");
+  const queueEmpty = document.getElementById("queue-empty");
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -87,6 +93,16 @@
     return resp.json();
   }
 
+  function isTerminalRunState(state) {
+    const up = String(state || "").toUpperCase();
+    return (
+      up === "PASSED" ||
+      up === "FAILED" ||
+      up === "BLOCKED_BY_POLICY" ||
+      up === "CANCELLED"
+    );
+  }
+
   function badgeClass(state) {
     const up = String(state || "").toUpperCase();
     if (up === "PASSED" || up === "AUTO_MERGE" || up === "HEALTHY" || up === "READY") {
@@ -94,6 +110,15 @@
     }
     if (up === "FAILED" || up === "BLOCKED_BY_POLICY" || up === "CRITICAL" || up === "UNHEALTHY") {
       return "badge badge-err";
+    }
+    if (up === "RUNNING" || up === "QUEUED") {
+      return "badge badge-info";
+    }
+    if (up === "CANCELLED") {
+      return "badge badge-muted";
+    }
+    if (up === "ADVISORY_FAILED") {
+      return "badge badge-advisory";
     }
     return "badge badge-warn";
   }
@@ -191,7 +216,11 @@
             stopStream();
             return;
           }
-          if (frame.includes("event: step_")) {
+          if (
+            frame.includes("event: step_") ||
+            frame.includes("event: policy_evaluated") ||
+            frame.includes("event: diagnostics_ready")
+          ) {
             await loadRunDetail(runId, false);
           }
           sepIdx = buffer.indexOf("\n\n");
@@ -214,11 +243,14 @@
       th.setAttribute("scope", "row");
       const openBtn = el("button", "", run.run_id || "-");
       openBtn.type = "button";
-      openBtn.addEventListener("click", () => {
+      openBtn.addEventListener("click", async () => {
         const id = String(run.run_id || "");
-        lookupRunInput.value = id;
-        selectTab(document.getElementById("tab-run-detail"), false);
-        loadRunDetail(id, true);
+        clearBanner(errorBanner);
+        try {
+          await openRunDetail(id, true);
+        } catch (err) {
+          setError(err instanceof Error ? err.message : String(err));
+        }
       });
       th.appendChild(openBtn);
       tr.appendChild(th);
@@ -264,19 +296,33 @@
 
   function highlightStepFromHash() {
     const hash = window.location.hash || "";
-    const targetStep = hash.startsWith("#step-") ? hash.slice("#step-".length) : "";
+    const rawStep = hash.startsWith("#step-") ? hash.slice("#step-".length) : "";
+    let targetStep = "";
+    if (rawStep) {
+      try {
+        targetStep = decodeURIComponent(rawStep);
+      } catch {
+        targetStep = rawStep;
+      }
+    }
     for (const tr of stepsTbody.querySelectorAll("tr")) {
       const sid = tr.getAttribute("data-step-id") || "";
       tr.classList.toggle("step-highlighted", Boolean(targetStep) && sid === targetStep);
     }
   }
 
-  function renderDiagnostics(diags) {
+  function renderDiagnostics(diags, advisorySteps) {
+    const advSet = advisorySteps instanceof Set ? advisorySteps : new Set();
     const cards = [];
     for (const bundle of Array.isArray(diags) ? diags : []) {
+      const stepId = String(bundle.step_id || "step");
+      const isAdvisory = advSet.has(stepId);
       const items = Array.isArray(bundle.diagnostics) ? bundle.diagnostics : [];
       for (const item of items) {
-        const card = el("article", "diag-card");
+        const card = el(
+          "article",
+          isAdvisory ? "diag-card diag-card-advisory" : "diag-card",
+        );
         const locParts = [];
         if (item.file) {
           let loc = String(item.file);
@@ -285,7 +331,8 @@
           locParts.push(loc);
         }
         if (item.code) locParts.push("[" + String(item.code) + "]");
-        locParts.push(String(bundle.step_id || "step"));
+        locParts.push(stepId);
+        if (isAdvisory) locParts.push("[advisory]");
         card.appendChild(el("p", "diag-header", locParts.join(" ")));
         card.appendChild(el("p", "diag-message", item.message || ""));
         if (item.ast_context && item.ast_context.enclosing_symbol) {
@@ -340,8 +387,12 @@
 
   function renderRunDetail(run) {
     activeRunId = String(run.run_id || "");
+    const terminal = isTerminalRunState(run.state);
+    if (terminal) {
+      stopStream();
+    }
     document.title = activeRunId ? activeRunId + " | Sumex Run Inspector" : "Sumex Run Inspector";
-    streamToggleBtn.hidden = !activeRunId;
+    streamToggleBtn.hidden = !activeRunId || terminal;
 
     runSummary.replaceChildren();
     appendStat(runSummary, "Run ID", run.run_id || "-");
@@ -352,6 +403,9 @@
 
     const policy = run.policy || {};
     const violations = Array.isArray(policy.violations) ? policy.violations : [];
+    const contributors = Array.isArray(policy.blast_radius_contributors)
+      ? policy.blast_radius_contributors
+      : [];
     const policyNodes = [
       el(
         "p",
@@ -371,17 +425,83 @@
       }
       policyNodes.push(ul);
     }
+    if (contributors.length > 0) {
+      policyNodes.push(el("p", "meta-line", "Blast Radius Contributors:"));
+      const cul = el("ul");
+      for (const c of contributors) {
+        cul.appendChild(el("li", "", c));
+      }
+      policyNodes.push(cul);
+    }
     runPolicy.replaceChildren(...policyNodes);
 
+    const provHash = String(run.provenance_cas_hash || "").trim();
+    const bundleHash = String(run.provenance_bundle_cas_hash || "").trim();
+    if (!provHash && !bundleHash) {
+      runProvenance.replaceChildren(el("p", "empty-state", "No provenance recorded."));
+    } else {
+      const provNodes = [];
+      provNodes.push(
+        el("p", "meta-line", "SLSA Provenance CAS Hash: " + (provHash || "None")),
+      );
+      provNodes.push(
+        el("p", "meta-line", "Cosign Bundle CAS Hash: " + (bundleHash || "None")),
+      );
+      runProvenance.replaceChildren(...provNodes);
+    }
+
+    const evals = Array.isArray(run.eval_verdicts) ? run.eval_verdicts : [];
+    if (evals.length === 0) {
+      runEvals.replaceChildren(el("p", "empty-state", "No eval verdicts recorded."));
+    } else {
+      const evalNodes = [];
+      for (const ev of evals) {
+        const card = el("article", "diag-card");
+        const header = el("p", "diag-header");
+        header.appendChild(el("span", "", String(ev.eval_id || "eval") + " "));
+        header.appendChild(
+          el(
+            "span",
+            ev.passed ? "badge badge-ok" : "badge badge-err",
+            ev.passed ? "PASS" : "FAIL",
+          ),
+        );
+        card.appendChild(header);
+        card.appendChild(
+          el(
+            "p",
+            "meta-line",
+            "Model: " +
+              String(ev.model || "-") +
+              " · Score: " +
+              String(ev.score ?? "-"),
+          ),
+        );
+        if (ev.reasoning) {
+          card.appendChild(el("p", "diag-message", String(ev.reasoning)));
+        }
+        evalNodes.push(card);
+      }
+      runEvals.replaceChildren(...evalNodes);
+    }
+
     const stepRows = [];
+    const advisorySteps = new Set();
     const steps = Array.isArray(run.steps) ? run.steps : [];
     for (const s of steps) {
       const tr = el("tr");
       const sid = String(s.step_id || "");
+      const isAdvisory = Boolean(s.advisory);
+      if (isAdvisory) {
+        advisorySteps.add(sid);
+      }
       tr.setAttribute("id", "step-" + sid);
       tr.setAttribute("data-step-id", sid);
       const th = el("th", "", sid);
       th.setAttribute("scope", "row");
+      if (isAdvisory) {
+        th.appendChild(el("span", "advisory-tag", "[advisory]"));
+      }
       tr.appendChild(th);
 
       const stTd = el("td");
@@ -409,8 +529,23 @@
       stepRows.push(tr);
     }
     stepsTbody.replaceChildren(...stepRows);
+    stepsEmpty.hidden = stepRows.length > 0;
     highlightStepFromHash();
-    renderDiagnostics(run.diagnostics);
+    renderDiagnostics(run.diagnostics, advisorySteps);
+  }
+
+  async function openRunDetail(runId, pushHistory) {
+    if (!runId) return;
+    stopStream();
+    lookupRunInput.value = runId;
+    selectTab(document.getElementById("tab-run-detail"), false);
+    if (pushHistory && window.history && typeof window.history.pushState === "function") {
+      const targetPath = "/ui/runs/" + encodeURIComponent(runId);
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({ runId }, "", targetPath);
+      }
+    }
+    await loadRunDetail(runId, true);
   }
 
   async function loadRunDetail(runId, clearLog) {
@@ -447,6 +582,7 @@
       rows.push(tr);
     }
     finopsRepoTbody.replaceChildren(...rows);
+    finopsEmpty.hidden = rows.length > 0;
   }
 
   async function loadCluster() {
@@ -455,6 +591,7 @@
     if (!data || !data.enabled) {
       appendStat(clusterSummary, "Cluster Mode", "Disabled");
       clusterTbody.replaceChildren();
+      clusterEmpty.hidden = false;
       return;
     }
     const c = data.cluster || {};
@@ -480,6 +617,7 @@
       rows.push(tr);
     }
     clusterTbody.replaceChildren(...rows);
+    clusterEmpty.hidden = rows.length > 0;
   }
 
   async function loadQueue() {
@@ -506,6 +644,7 @@
       rows.push(tr);
     }
     queueTbody.replaceChildren(...rows);
+    queueEmpty.hidden = rows.length > 0;
   }
 
   async function refreshAll() {
@@ -521,7 +660,8 @@
     }
   }
 
-  applyTokenBtn.addEventListener("click", () => {
+  authForm.addEventListener("submit", (ev) => {
+    ev.preventDefault();
     bearerToken = tokenInput.value.trim();
     tokenInput.value = "";
     refreshAll();
@@ -545,9 +685,24 @@
     if (!id) return;
     clearBanner(errorBanner);
     try {
-      await loadRunDetail(id, true);
+      await openRunDetail(id, true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
+    }
+  });
+
+  window.addEventListener("popstate", async () => {
+    stopStream();
+    clearBanner(errorBanner);
+    const id = detectInitialRunId();
+    if (id) {
+      try {
+        await openRunDetail(id, false);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : String(err));
+      }
+    } else {
+      selectTab(document.getElementById("tab-runs"), false);
     }
   });
 
