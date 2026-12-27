@@ -2910,6 +2910,28 @@ fn issue_301_slice_step_logs_handles_tail_lines_and_utf8_max_tokens() {
     assert_eq!(out_utf8, "1234");
 }
 
+#[test]
+fn issue_358_slice_step_logs_clamps_max_tokens_to_upper_cap() {
+    let max_bytes = MAX_STEP_LOGS_MAX_TOKENS * 4;
+    let exact = "a".repeat(max_bytes);
+    let (out_exact, _, _, tb_exact, rb_exact, trunc_exact) =
+        slice_step_logs(&exact, None, Some(MAX_STEP_LOGS_MAX_TOKENS));
+    assert_eq!(tb_exact, max_bytes);
+    assert_eq!(rb_exact, max_bytes);
+    assert_eq!(out_exact.len(), max_bytes);
+    assert!(!trunc_exact);
+
+    let over = "b".repeat(max_bytes + 100);
+    for req_budget in [MAX_STEP_LOGS_MAX_TOKENS + 50_000, usize::MAX] {
+        let (out_over, _, _, tb_over, rb_over, trunc_over) =
+            slice_step_logs(&over, None, Some(req_budget));
+        assert_eq!(tb_over, max_bytes + 100);
+        assert_eq!(rb_over, max_bytes);
+        assert_eq!(out_over.len(), max_bytes);
+        assert!(trunc_over);
+    }
+}
+
 #[tokio::test]
 async fn issue_301_get_step_logs_redacts_secrets_and_cancel_run_stops_active_step() {
     let dir = tempfile::tempdir().unwrap();

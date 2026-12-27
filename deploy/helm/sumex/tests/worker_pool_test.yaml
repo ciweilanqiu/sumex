@@ -336,3 +336,65 @@ tests:
                 name: client-auth
                 key: auth-token
                 optional: false
+
+  - it: keeps httpPort out of control-plane gRPC ingress rule when remote compiler cache is enabled
+    templates:
+      - templates/networkpolicy.yaml
+    set:
+      networkPolicy.enabled: true
+      networkPolicy.controlPlane.extraGrpcFrom:
+        - namespaceSelector:
+            matchLabels:
+              env: extra-grpc
+      networkPolicy.controlPlane.httpFrom:
+        - podSelector:
+            matchLabels:
+              app: ui-gateway
+      workerPool.enabled: true
+      workerPool.compilerCache.enabled: true
+      workerPool.compilerCache.remote.enabled: true
+      kataPool.enabled: true
+      kataPool.compilerCache.enabled: false
+      kataPool.compilerCache.remote.enabled: false
+    asserts:
+      - documentIndex: 0
+        lengthEqual:
+          path: spec.ingress[0].ports
+          count: 1
+      - documentIndex: 0
+        contains:
+          path: spec.ingress[0].ports
+          content:
+            protocol: TCP
+            port: 50051
+      - documentIndex: 0
+        notContains:
+          path: spec.ingress[0].ports
+          content:
+            protocol: TCP
+            port: 8080
+      - documentIndex: 0
+        contains:
+          path: spec.ingress[2].from
+          content:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: sumex
+                app.kubernetes.io/instance: sumex
+                app.kubernetes.io/component: worker-pool
+      - documentIndex: 0
+        notContains:
+          path: spec.ingress[2].from
+          content:
+            podSelector:
+              matchLabels:
+                app.kubernetes.io/name: sumex
+                app.kubernetes.io/instance: sumex
+                app.kubernetes.io/component: kata-pool
+      - documentIndex: 0
+        notContains:
+          path: spec.ingress[2].from
+          content:
+            namespaceSelector:
+              matchLabels:
+                env: extra-grpc

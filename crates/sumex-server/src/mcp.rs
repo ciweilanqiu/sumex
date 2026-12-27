@@ -157,7 +157,15 @@ pub(super) async fn require_bearer_middleware(
     if !state.engine.verify_bearer(auth) {
         return Err(StatusCode::UNAUTHORIZED);
     }
-    validate_origin_and_host(request.headers(), state.engine.http_security())?;
+    validate_origin_and_host_for_request(
+        request.headers(),
+        state.engine.http_security(),
+        state
+            .engine
+            .auth_token
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty()),
+    )?;
     if !state.rate_limiter.allow() {
         return Err(StatusCode::TOO_MANY_REQUESTS);
     }
@@ -261,9 +269,18 @@ fn parse_clean_origin(raw: &str) -> Option<(String, String, Option<u16>)> {
     ))
 }
 
+#[cfg(test)]
 pub(super) fn validate_origin_and_host(
     headers: &HeaderMap,
     cfg: &crate::engine::HttpSecurityConfig,
+) -> Result<(), StatusCode> {
+    validate_origin_and_host_for_request(headers, cfg, true)
+}
+
+pub(super) fn validate_origin_and_host_for_request(
+    headers: &HeaderMap,
+    cfg: &crate::engine::HttpSecurityConfig,
+    has_auth_token: bool,
 ) -> Result<(), StatusCode> {
     let Some(hv) = headers.get("host") else {
         return Err(StatusCode::FORBIDDEN);
@@ -277,10 +294,12 @@ pub(super) fn validate_origin_and_host(
             .unwrap_or(h.trim())
             .eq_ignore_ascii_case(&hostname)
     });
-    if cfg.strict_loopback_host && !is_loopback_name(&hostname) && !allowed_host {
+    let effective_strict =
+        cfg.strict_loopback_host || (!has_auth_token && cfg.allowed_hosts.is_empty());
+    if effective_strict && !is_loopback_name(&hostname) && !allowed_host {
         return Err(StatusCode::FORBIDDEN);
     }
-    if !cfg.strict_loopback_host && !cfg.allowed_hosts.is_empty() && !allowed_host {
+    if !effective_strict && !cfg.allowed_hosts.is_empty() && !allowed_host {
         return Err(StatusCode::FORBIDDEN);
     }
 
@@ -333,6 +352,15 @@ pub(super) async fn audit_verify(
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+struct QueuedPatchSummary {
+    patch_id: String,
+    repo_id: String,
+    base_commit: String,
+    touched_paths: Vec<String>,
+    status: sumex_core::QueueItemStatus,
+}
+
 pub(super) async fn queue_snapshot(State(state): State<HttpState>) -> Json<Value> {
     let (active, merged, rejected) = {
         let mq = state
@@ -342,7 +370,21 @@ pub(super) async fn queue_snapshot(State(state): State<HttpState>) -> Json<Value
             .unwrap_or_else(|p| p.into_inner());
         mq.snapshot()
     };
-    Json(json!({ "active": active, "merged": merged, "rejected": rejected }))
+    let active_summaries: Vec<QueuedPatchSummary> = active
+        .into_iter()
+        .map(|item| QueuedPatchSummary {
+            patch_id: item.patch_id,
+            repo_id: state.engine.redact_str(&item.repo_id),
+            base_commit: item.base_commit,
+            touched_paths: item
+                .touched_paths
+                .into_iter()
+                .map(|p| state.engine.redact_str(&p))
+                .collect(),
+            status: item.status,
+        })
+        .collect();
+    Json(json!({ "active": active_summaries, "merged": merged, "rejected": rejected }))
 }
 
 pub(super) async fn github_status(State(state): State<HttpState>) -> Json<Value> {
@@ -3507,5 +3549,293 @@ export default definePipeline({
                 .status(),
             StatusCode::BAD_REQUEST
         );
+    }
+
+    #[tokio::test]
+    async fn issue_358_unauth_host_dns_rebinding_queue_dto_and_batch_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let cas = CasStore::open(dir.path().join("cas")).await.unwrap();
+        let audit = AuditLog::open(dir.path().join("audit.jsonl")).unwrap();
+        let secret_val = format!("ghp_{}", "q".repeat(36));
+        let mut vault = SecretVault::new();
+        vault.insert("QUEUE_SEC", &secret_val);
+
+        // 1. Unauthenticated router with strict_loopback_host=false & empty allowed_hosts
+        //    must still reject non-loopback Host (DNS rebinding bypass) on protected routes.
+        let unauth_eng = Arc::new(
+            SumexEngine::new(
+                cas.clone(),
+                Arc::new(LocalIsolatedRunner),
+                None,
+                None,
+                audit,
+                None,
+                vault,
+            )
+            .with_http_security(crate::engine::HttpSecurityConfig {
+                strict_loopback_host: false,
+                allowed_hosts: vec![],
+                ..crate::engine::HttpSecurityConfig::default()
+            }),
+        );
+        let unauth_app = build_http_router(unauth_eng.clone(), None, None);
+
+        for (method, path) in [
+            (axum::http::Method::GET, "/runs"),
+            (axum::http::Method::GET, "/ui"),
+            (axum::http::Method::GET, "/metrics"),
+            (axum::http::Method::GET, "/finops"),
+            (axum::http::Method::GET, "/cluster/status"),
+            (axum::http::Method::GET, "/queue"),
+            (axum::http::Method::POST, "/mcp"),
+        ] {
+            let mut b = Request::builder()
+                .method(method.clone())
+                .uri(path)
+                .header("host", "evil.attacker.example:8080");
+            let body = if method == axum::http::Method::POST {
+                b = b.header("content-type", "application/json");
+                Body::from(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
+            } else {
+                Body::empty()
+            };
+            assert_eq!(
+                unauth_app
+                    .clone()
+                    .oneshot(b.body(body).unwrap())
+                    .await
+                    .unwrap()
+                    .status(),
+                StatusCode::FORBIDDEN,
+                "expected 403 for DNS rebinding Host on unauth {method} {path}"
+            );
+        }
+
+        for good_host in ["127.0.0.1:8080", "localhost:8080"] {
+            let resp = unauth_app
+                .clone()
+                .oneshot(
+                    Request::get("/runs")
+                        .header("host", good_host)
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "host={good_host}");
+        }
+
+        // Unauthenticated router with explicit allowed_hosts permits allowlisted host, rejects others.
+        let unauth_allow_eng = Arc::new(
+            SumexEngine::new(
+                cas.clone(),
+                Arc::new(LocalIsolatedRunner),
+                None,
+                None,
+                AuditLog::open(dir.path().join("audit2.jsonl")).unwrap(),
+                None,
+                SecretVault::new(),
+            )
+            .with_http_security(crate::engine::HttpSecurityConfig {
+                strict_loopback_host: false,
+                allowed_hosts: vec!["ci.internal".into()],
+                ..crate::engine::HttpSecurityConfig::default()
+            }),
+        );
+        let unauth_allow_app = build_http_router(unauth_allow_eng, None, None);
+        assert_eq!(
+            unauth_allow_app
+                .clone()
+                .oneshot(
+                    Request::get("/runs")
+                        .header("host", "ci.internal:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            unauth_allow_app
+                .oneshot(
+                    Request::get("/runs")
+                        .header("host", "evil.attacker.example:8080")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::FORBIDDEN
+        );
+
+        // Authenticated router with strict_loopback_host=false & empty allowed_hosts keeps PodIP/Service compat.
+        let auth_eng = Arc::new(
+            SumexEngine::new(
+                cas.clone(),
+                Arc::new(LocalIsolatedRunner),
+                None,
+                Some("tok-358".into()),
+                AuditLog::open(dir.path().join("audit3.jsonl")).unwrap(),
+                None,
+                SecretVault::new(),
+            )
+            .with_http_security(crate::engine::HttpSecurityConfig {
+                strict_loopback_host: false,
+                allowed_hosts: vec![],
+                ..crate::engine::HttpSecurityConfig::default()
+            }),
+        );
+        let auth_app = build_http_router(auth_eng, None, None);
+        assert_eq!(
+            auth_app
+                .oneshot(
+                    Request::get("/runs")
+                        .header("host", "sumex-control-plane.svc:8080")
+                        .header("authorization", "Bearer tok-358")
+                        .body(Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+
+        // 2. GET /queue projects to metadata-only redacted DTO (no unified_diff / extra_files / secret).
+        unauth_eng
+            .merge_queue
+            .lock()
+            .unwrap()
+            .enqueue(sumex_core::QueuedPatch {
+                patch_id: "P358".into(),
+                repo_id: format!("org/{secret_val}"),
+                base_commit: "deadbeef".into(),
+                touched_paths: vec![format!("src/{secret_val}.rs")],
+                unified_diff: format!("+let k = \"{secret_val}\";\n"),
+                extra_files: vec![sumex_core::FileDelta {
+                    path: format!("extra/{secret_val}.txt"),
+                    op: sumex_core::FileDeltaOp::Upsert,
+                    content: secret_val.as_bytes().to_vec(),
+                    mode: None,
+                }],
+                status: sumex_core::QueueItemStatus::Pending,
+            });
+        let q_resp = unauth_app
+            .clone()
+            .oneshot(
+                Request::get("/queue")
+                    .header("host", "127.0.0.1:8080")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(q_resp.status(), StatusCode::OK);
+        let q_bytes = axum::body::to_bytes(q_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let q_text = String::from_utf8(q_bytes.to_vec()).unwrap();
+        assert!(
+            !q_text.contains(&secret_val),
+            "GET /queue leaked raw secret: {q_text}"
+        );
+        let q_json: Value = serde_json::from_str(&q_text).unwrap();
+        let item = &q_json["active"][0];
+        assert_eq!(item["patch_id"], "P358");
+        assert_eq!(item["repo_id"], "org/[REDACTED_BY_SUMEX]");
+        assert_eq!(item["base_commit"], "deadbeef");
+        assert_eq!(item["status"], "PENDING");
+        assert_eq!(item["touched_paths"], json!(["src/[REDACTED_BY_SUMEX].rs"]));
+        assert!(item.get("unified_diff").is_none());
+        assert!(item.get("extra_files").is_none());
+
+        // 3. Batch response byte accumulation boundary checks.
+        assert_eq!(jsonrpc::MAX_JSONRPC_BATCH_RESPONSE_BYTES, 4_194_304);
+        let mut acc: usize = 2;
+        assert!(jsonrpc::accumulate_batch_response_bytes(&mut acc, 10, 20));
+        assert_eq!(acc, 12); // first item: no comma separator
+        assert!(!jsonrpc::accumulate_batch_response_bytes(&mut acc, 8, 20));
+        assert_eq!(acc, 12); // unchanged on reject (12 + 1 comma + 8 = 21 > 20)
+        assert!(jsonrpc::accumulate_batch_response_bytes(&mut acc, 7, 20));
+        assert_eq!(acc, 20); // exact max_bytes succeeds (12 + 1 comma + 7 = 20)
+
+        // Small batch cap stops immediately with -32000.
+        let ping_batch = vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "ping" }),
+        ];
+        let small_err = jsonrpc::process_jsonrpc_batch(&unauth_eng, ping_batch, 40)
+            .await
+            .unwrap_err();
+        assert_eq!(small_err["error"]["code"], -32000);
+
+        // 4. End-to-end HTTP POST /mcp batch of 3 clamped get_step_logs (> 1 MiB log -> ~2 MiB each)
+        //    trips the 4 MiB aggregate batch cap and returns 413 PAYLOAD_TOO_LARGE.
+        let huge_log = "x".repeat(crate::engine::MAX_STEP_LOGS_MAX_TOKENS * 4 + 256);
+        let raw_hash = cas.put_blob(huge_log.as_bytes()).await.unwrap();
+        let step_res = crate::engine::RunStepResult {
+            step_id: "big".into(),
+            state: "PASSED".into(),
+            cache_hit: "NONE".into(),
+            duration_ms: 1,
+            exit_code: 0,
+            flaky_detected: false,
+            raw_log_cas_hash: raw_hash,
+            runner_backend: "local".into(),
+            vm_boot_ms: 0,
+            worker_id: None,
+            l1_cache_hits: 0,
+            blobs_fetched: 0,
+            output_digests: vec![],
+            advisory: false,
+        };
+        cas.upsert_run(&sumex_core::StoredRun {
+            run_id: "run_big".into(),
+            repo_id: "repo".into(),
+            base_commit: "HEAD".into(),
+            virtual_tree_hash: "v".into(),
+            state: "PASSED".into(),
+            patch_to_feedback_ms: 1,
+            policy_json: serde_json::to_string(&sumex_policy::PolicyEvaluation {
+                risk_level: sumex_policy::RiskLevel::Low,
+                decision: sumex_policy::PolicyDecision::AutoMerge,
+                violations: vec![],
+                blast_radius_score: 0.0,
+                blast_radius_contributors: vec![],
+            })
+            .unwrap(),
+            steps_json: serde_json::to_string(&vec![step_res]).unwrap(),
+            diagnostics_json: "[]".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+
+        let big_batch = json!([
+            { "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "get_step_logs", "arguments": { "run_id": "run_big", "step_id": "big", "max_tokens": 9999999 } } },
+            { "jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": { "name": "get_step_logs", "arguments": { "run_id": "run_big", "step_id": "big", "max_tokens": 9999999 } } },
+            { "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": { "name": "get_step_logs", "arguments": { "run_id": "run_big", "step_id": "big", "max_tokens": 9999999 } } }
+        ]);
+        let batch_resp = unauth_app
+            .oneshot(
+                Request::post("/mcp")
+                    .header("host", "127.0.0.1:8080")
+                    .header("content-type", "application/json")
+                    .body(Body::from(big_batch.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(batch_resp.status(), StatusCode::PAYLOAD_TOO_LARGE);
+        let batch_err: Value = serde_json::from_slice(
+            &axum::body::to_bytes(batch_resp.into_body(), 64 * 1024)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(batch_err["error"]["code"], -32000);
     }
 }

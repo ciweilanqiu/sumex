@@ -2738,7 +2738,12 @@ impl GitHubPoller {
             res.policy
                 .violations
                 .iter()
-                .map(|v| format!("- `{v}`"))
+                .map(|v| {
+                    format!(
+                        "- `{}`",
+                        super::sticky_comment::sanitize_code_cell(&self.engine.redact_str(v))
+                    )
+                })
                 .collect::<Vec<_>>()
                 .join("\n")
         };
@@ -2767,9 +2772,10 @@ impl GitHubPoller {
             res.policy.risk_level.as_str(),
             res.policy.blast_radius_score
         );
+        let redacted_summary = self.engine.redact_str(&summary);
         let output = serde_json::json!({
             "title": truncate(&title, 255),
-            "summary": truncate(&summary, 60000),
+            "summary": truncate(&redacted_summary, 60000),
             "text": truncate(&text, 60000),
         });
         let existing_policy_id = self

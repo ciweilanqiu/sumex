@@ -729,6 +729,9 @@ pub enum CancelRunError {
 /// Default approximate token cap returned by `get_step_logs` (`64 KiB` at `4 bytes/token`).
 pub const DEFAULT_STEP_LOGS_MAX_TOKENS: usize = 16_384;
 
+/// Hard upper bound on `max_tokens` for `get_step_logs` (`1 MiB` at `4 bytes/token`).
+pub const MAX_STEP_LOGS_MAX_TOKENS: usize = 262_144;
+
 /// Secret-redacted, sliced step log response backed by `CasStore`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 pub struct StepLogsResult {
@@ -770,7 +773,9 @@ pub fn slice_step_logs(
         }
         _ => (redacted_logs.to_string(), false),
     };
-    let budget = max_tokens.unwrap_or(DEFAULT_STEP_LOGS_MAX_TOKENS);
+    let budget = max_tokens
+        .unwrap_or(DEFAULT_STEP_LOGS_MAX_TOKENS)
+        .min(MAX_STEP_LOGS_MAX_TOKENS);
     let out = if budget == 0 {
         truncated = truncated || !candidate.is_empty();
         String::new()

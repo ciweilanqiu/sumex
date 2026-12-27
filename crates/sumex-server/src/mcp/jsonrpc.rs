@@ -23,6 +23,48 @@ use std::convert::Infallible;
 use std::sync::Arc;
 
 pub(super) const MAX_JSONRPC_BATCH_SIZE: usize = 32;
+pub(super) const MAX_JSONRPC_BATCH_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+pub(super) fn accumulate_batch_response_bytes(
+    accumulated: &mut usize,
+    item_bytes: usize,
+    max_bytes: usize,
+) -> bool {
+    let separator = usize::from(*accumulated > 2);
+    let next = accumulated
+        .saturating_add(separator)
+        .saturating_add(item_bytes);
+    if next > max_bytes {
+        return false;
+    }
+    *accumulated = next;
+    true
+}
+
+pub(super) async fn process_jsonrpc_batch(
+    engine: &Arc<SumexEngine>,
+    items: Vec<Value>,
+    max_response_bytes: usize,
+) -> Result<Vec<Value>, Value> {
+    let mut responses = Vec::new();
+    let mut total_bytes: usize = 2;
+    for item in items {
+        if let Some(resp) = process_jsonrpc_item(engine, item).await {
+            let item_bytes = serde_json::to_vec(&resp)
+                .map(|b| b.len())
+                .unwrap_or(usize::MAX);
+            if !accumulate_batch_response_bytes(&mut total_bytes, item_bytes, max_response_bytes) {
+                return Err(err_resp(
+                    Value::Null,
+                    -32000,
+                    &format!("batch response size exceeds maximum of {max_response_bytes} bytes"),
+                ));
+            }
+            responses.push(resp);
+        }
+    }
+    Ok(responses)
+}
 
 fn accepts_sse(headers: &HeaderMap) -> bool {
     headers
@@ -376,16 +418,14 @@ pub(super) async fn handle_mcp_post(
                 )
                     .into_response();
             }
-            let mut responses = Vec::new();
-            for item in items {
-                if let Some(resp) = process_jsonrpc_item(&state.engine, item).await {
-                    responses.push(resp);
+            match process_jsonrpc_batch(&state.engine, items, MAX_JSONRPC_BATCH_RESPONSE_BYTES)
+                .await
+            {
+                Ok(responses) if responses.is_empty() => {
+                    (StatusCode::ACCEPTED, axum::body::Body::empty()).into_response()
                 }
-            }
-            if responses.is_empty() {
-                (StatusCode::ACCEPTED, axum::body::Body::empty()).into_response()
-            } else {
-                (StatusCode::OK, Json(Value::Array(responses))).into_response()
+                Ok(responses) => (StatusCode::OK, Json(Value::Array(responses))).into_response(),
+                Err(overflow) => (StatusCode::PAYLOAD_TOO_LARGE, Json(overflow)).into_response(),
             }
         }
         _ => (
