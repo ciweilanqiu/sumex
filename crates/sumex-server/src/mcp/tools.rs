@@ -546,7 +546,8 @@ pub(super) fn mcp_tool_definitions() -> Value {
                     "max_tokens": {
                         "type": "integer",
                         "minimum": 0,
-                        "description": "Optional approximate token budget (4 bytes/token) applied as a UTF-8-safe tail slice"
+                        "maximum": crate::engine::MAX_STEP_LOGS_MAX_TOKENS,
+                        "description": "Optional approximate token budget (4 bytes/token, capped at 262144) applied as a UTF-8-safe tail slice"
                     }
                 }
             }

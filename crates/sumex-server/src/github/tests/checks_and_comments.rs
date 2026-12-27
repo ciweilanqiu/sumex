@@ -4313,9 +4313,11 @@ async fn wave_d1_github_canonical_labels_contributors_check_dedup_and_sticky_hyg
         })
         .await
         .unwrap();
-    // 3. report_policy_check_with_review renders canonical labels + redacted contributors (and omits when empty).
+    // 3. report_policy_check_with_review renders canonical labels + redacted contributors & violations (and omits when empty).
+    let mut viol_res = res.clone();
+    viol_res.policy.violations = vec![format!("LEAK `{secret_val}`\ninjected")];
     poller
-        .report_policy_check_with_review("acme/d1", "sha1", &res, None, None)
+        .report_policy_check_with_review("acme/d1", "sha1", &viol_res, None, None)
         .await;
     poller
         .report_policy_check_with_review("acme/d1", "sha1", &ok_res, None, None)
@@ -4339,7 +4341,16 @@ async fn wave_d1_github_canonical_labels_contributors_check_dedup_and_sticky_hyg
     );
     assert!(
         !pol_text.contains(&secret_val),
-        "contributor secret leaked: {pol_text}"
+        "contributor or violation secret leaked: {pol_text}"
+    );
+    assert!(
+        pol_text.contains("- `LEAK [REDACTED_BY_SUMEX] injected`"),
+        "violation should be redacted and sanitized: {pol_text}"
+    );
+    let pol_summary = created[2]["output"]["summary"].as_str().unwrap();
+    assert!(
+        !pol_summary.contains(&secret_val),
+        "policy summary leaked secret: {pol_summary}"
     );
     assert!(
         pol_text.contains("deploy/[REDACTED_BY_SUMEX] a(b"),

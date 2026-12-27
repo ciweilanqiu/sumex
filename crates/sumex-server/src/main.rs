@@ -968,6 +968,32 @@ fn validate_auth_token_arg(auth_token: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+fn build_http_security_config(
+    http_addr: SocketAddr,
+    auth_token: Option<&str>,
+    mut allowed_hosts: Vec<String>,
+    allowed_origins: Vec<String>,
+) -> sumex_server::engine::HttpSecurityConfig {
+    let has_auth_token = auth_token.is_some_and(|t| !t.trim().is_empty());
+    let ip = http_addr.ip();
+    let strict_loopback_host = ip.is_loopback() || !has_auth_token;
+    if strict_loopback_host && !ip.is_loopback() && !ip.is_unspecified() {
+        let bind_ip = ip.to_string();
+        if !allowed_hosts
+            .iter()
+            .any(|h| h.trim().eq_ignore_ascii_case(&bind_ip))
+        {
+            allowed_hosts.push(bind_ip);
+        }
+    }
+    sumex_server::engine::HttpSecurityConfig {
+        strict_loopback_host,
+        allowed_hosts,
+        allowed_origins,
+        ..sumex_server::engine::HttpSecurityConfig::default()
+    }
+}
+
 fn validate_listener_auth_policy(
     grpc_addr: SocketAddr,
     http_addr: SocketAddr,
@@ -1510,12 +1536,12 @@ async fn run_server_with_shutdown(
     .with_max_concurrent_runs(args.max_concurrent_runs)
     .with_step_queue_config(step_queue_config)
     .with_provenance_signing(provenance_signing)
-    .with_http_security(sumex_server::engine::HttpSecurityConfig {
-        strict_loopback_host: args.http_addr.ip().is_loopback(),
-        allowed_hosts: args.http_allowed_hosts.clone(),
-        allowed_origins: args.http_allowed_origins.clone(),
-        ..sumex_server::engine::HttpSecurityConfig::default()
-    });
+    .with_http_security(build_http_security_config(
+        args.http_addr,
+        args.auth_token.as_deref(),
+        args.http_allowed_hosts.clone(),
+        args.http_allowed_origins.clone(),
+    ));
     if cluster_enabled {
         engine_builder = engine_builder.with_worker_registry(worker_registry.clone());
     }
@@ -3101,5 +3127,47 @@ mod tests {
         assert!(!worker_registry_requires_tls(false, false));
         assert!(worker_registry_requires_tls(true, false));
         assert!(worker_registry_requires_tls(false, true));
+    }
+
+    #[test]
+    fn issue_358_build_http_security_config_closes_unauth_dns_rebinding() {
+        let loop_addr: SocketAddr = "127.0.0.1:8080".parse().unwrap();
+        let any_addr: SocketAddr = "0.0.0.0:8080".parse().unwrap();
+        let ip_addr: SocketAddr = "10.0.0.5:8080".parse().unwrap();
+
+        // Loopback authenticated -> strict loopback, empty allowlist.
+        let c1 = build_http_security_config(loop_addr, Some("tok"), vec![], vec![]);
+        assert!(c1.strict_loopback_host);
+        assert!(c1.allowed_hosts.is_empty());
+
+        // 0.0.0.0 unauthenticated (None or whitespace) -> strict loopback, does NOT add 0.0.0.0.
+        for empty_tok in [None, Some(""), Some("   ")] {
+            let c2 = build_http_security_config(any_addr, empty_tok, vec![], vec![]);
+            assert!(c2.strict_loopback_host);
+            assert!(c2.allowed_hosts.is_empty());
+        }
+
+        // Specific non-loopback IP unauthenticated -> strict loopback + bind IP allowed once.
+        let c3 = build_http_security_config(ip_addr, None, vec![], vec![]);
+        assert!(c3.strict_loopback_host);
+        assert_eq!(c3.allowed_hosts, vec!["10.0.0.5"]);
+        let c3_dedup = build_http_security_config(ip_addr, None, vec!["10.0.0.5".into()], vec![]);
+        assert_eq!(c3_dedup.allowed_hosts, vec!["10.0.0.5"]);
+
+        // 0.0.0.0 authenticated with empty allowlist -> preserves non-strict PodIP/Service compat.
+        let c4 = build_http_security_config(any_addr, Some("tok"), vec![], vec![]);
+        assert!(!c4.strict_loopback_host);
+        assert!(c4.allowed_hosts.is_empty());
+
+        // 0.0.0.0 unauthenticated with explicit allowlist -> keeps strict_loopback_host + allowlist.
+        let c5 = build_http_security_config(
+            any_addr,
+            None,
+            vec!["ci.internal".into()],
+            vec!["https://ui.internal".into()],
+        );
+        assert!(c5.strict_loopback_host);
+        assert_eq!(c5.allowed_hosts, vec!["ci.internal"]);
+        assert_eq!(c5.allowed_origins, vec!["https://ui.internal"]);
     }
 }

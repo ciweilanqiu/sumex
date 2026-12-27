@@ -37,10 +37,6 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.controlPlane.service.grpcPort }}
-        {{- if and .Values.workerPool.compilerCache.enabled .Values.workerPool.compilerCache.remote.enabled }}
-        - protocol: TCP
-          port: {{ .Values.controlPlane.service.httpPort }}
-        {{- end }}
     {{- if .Values.networkPolicy.controlPlane.httpFrom }}
     - from:
         {{- toYaml .Values.networkPolicy.controlPlane.httpFrom | nindent 8 }}
