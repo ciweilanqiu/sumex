@@ -750,8 +750,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             "org/repo",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 4096,
-            },
+                memory_mb: 4096, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -791,8 +790,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 1024,
-            },
+                memory_mb: 1024, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -836,8 +834,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 2048,
-            },
+                memory_mb: 2048, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -859,8 +856,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 2048,
-            },
+                memory_mb: 2048, ..Default::default() },
             Duration::from_millis(100),
         )
         .await

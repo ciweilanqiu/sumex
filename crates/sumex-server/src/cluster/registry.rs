@@ -23,11 +23,21 @@ use tokio::time::Instant;
 use tonic::{Request, Response, Status};
 use tracing::info;
 
-/// CPU and memory demand declared by a `StepSpec` for weighted cluster scheduling.
+pub const POOL_A_MAX_SHORT_STEP_BYPASSES: u8 = 2;
+pub const FAST_LANE_MAX_VCPUS: u32 = 2;
+pub const FAST_LANE_MAX_MEMORY_MB: u32 = 2048;
+pub const FAST_LANE_MAX_TIMEOUT_MS: u64 = 120_000;
+pub const HEAVY_LANE_MIN_VCPUS: u32 = 4;
+pub const HEAVY_LANE_MIN_MEMORY_MB: u32 = 4096;
+pub const HEAVY_LANE_MIN_TIMEOUT_MS: u64 = 300_000;
+
+/// CPU, memory, timeout, and priority demand declared by a `StepSpec` for weighted scheduling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StepResourceDemand {
     pub vcpus: u32,
     pub memory_mb: u32,
+    pub timeout_ms: u64,
+    pub priority: sumex_core::StepPriority,
 }
 
 impl Default for StepResourceDemand {
@@ -35,6 +45,8 @@ impl Default for StepResourceDemand {
         Self {
             vcpus: 1,
             memory_mb: 512,
+            timeout_ms: 0,
+            priority: sumex_core::StepPriority::Normal,
         }
     }
 }
@@ -44,7 +56,38 @@ impl StepResourceDemand {
         Self {
             vcpus: u32::from(step.resources.vcpus).max(1),
             memory_mb: step.resources.memory_mb.max(1),
+            timeout_ms: step.resources.timeout_ms,
+            priority: step.priority,
         }
+    }
+
+    /// Classifies scheduling tier (`0` = fast/light lane, `1` = normal/legacy FIFO, `2` = heavy/low).
+    pub fn scheduling_tier(self) -> u8 {
+        match self.priority {
+            sumex_core::StepPriority::High => 0,
+            sumex_core::StepPriority::Low => 2,
+            sumex_core::StepPriority::Normal => {
+                if self.timeout_ms == 0 {
+                    1
+                } else if self.vcpus <= FAST_LANE_MAX_VCPUS
+                    && self.memory_mb <= FAST_LANE_MAX_MEMORY_MB
+                    && self.timeout_ms <= FAST_LANE_MAX_TIMEOUT_MS
+                {
+                    0
+                } else if self.vcpus >= HEAVY_LANE_MIN_VCPUS
+                    || self.memory_mb >= HEAVY_LANE_MIN_MEMORY_MB
+                    || self.timeout_ms >= HEAVY_LANE_MIN_TIMEOUT_MS
+                {
+                    2
+                } else {
+                    1
+                }
+            }
+        }
+    }
+
+    pub fn scheduling_key(self, ticket_id: u64) -> (u8, u64, u64) {
+        (self.scheduling_tier(), self.timeout_ms, ticket_id)
     }
 }
 
@@ -430,6 +473,7 @@ pub(super) struct QueuedWaiter {
     pub(super) ticket_id: u64,
     pub(super) pool: String,
     pub(super) demand: StepResourceDemand,
+    pub(super) bypass_count: u8,
     pub(super) excluded_workers: HashSet<String>,
 }
 
@@ -938,6 +982,30 @@ impl WorkerRegistry {
         self.try_reserve_resources_inner(&mut state, pool, repo_id, demand, None, excluded_workers)
     }
 
+    pub(super) fn evaluate_worker_fit(
+        w: &WorkerInfo,
+        demand: StepResourceDemand,
+    ) -> Option<(u8, u32, u32)> {
+        let req_vcpus = demand.vcpus.max(1);
+        let req_mem = demand.memory_mb.max(1);
+        let occupied_slots = w.in_flight.max(w.reported_active_slots);
+        if occupied_slots >= w.effective_slots {
+            return None;
+        }
+        let fits_vcpu = w.used_vcpus.saturating_add(req_vcpus) <= w.capacity_vcpus;
+        let fits_mem = w.used_memory_mb.saturating_add(req_mem) <= w.capacity_memory_mb;
+        if fits_vcpu && fits_mem {
+            Some((0u8, req_vcpus, req_mem))
+        } else if occupied_slots == 0 && w.used_vcpus == 0 && w.used_memory_mb == 0 {
+            // `fits_vcpu && fits_mem` is already false while usage is zero, so the step exceeds
+            // this worker's advertised capacity: run exclusively on an idle worker to avoid
+            // deadlock while preferring larger workers (`oversized_penalty == 0`) when available.
+            Some((1u8, w.capacity_vcpus, w.capacity_memory_mb))
+        } else {
+            None
+        }
+    }
+
     pub(super) fn try_reserve_resources_inner(
         self: &Arc<Self>,
         state: &mut WorkerPoolState,
@@ -961,34 +1029,13 @@ impl WorkerRegistry {
 
         let ring = ConsistentHashRing::rebuild(&pool_ids);
         let candidates = ring.preference_order(repo_id);
-        let req_vcpus = demand.vcpus.max(1);
-        let req_mem = demand.memory_mb.max(1);
 
         let chosen = candidates
             .into_iter()
             .enumerate()
             .filter_map(|(rank, wid)| {
                 let w = state.workers.get(&wid)?;
-                let occupied_slots = w.in_flight.max(w.reported_active_slots);
-                if occupied_slots >= w.effective_slots {
-                    return None;
-                }
-                let fits_vcpu = w.used_vcpus.saturating_add(req_vcpus) <= w.capacity_vcpus;
-                let fits_mem = w.used_memory_mb.saturating_add(req_mem) <= w.capacity_memory_mb;
-                let (oversized_penalty, res_vcpus, res_mem) = if fits_vcpu && fits_mem {
-                    (0u8, req_vcpus, req_mem)
-                } else if occupied_slots == 0
-                    && w.used_vcpus == 0
-                    && w.used_memory_mb == 0
-                    && (req_vcpus > w.capacity_vcpus || req_mem > w.capacity_memory_mb)
-                {
-                    // Oversized step exceeds a single worker's advertised capacity: run exclusively
-                    // on a completely idle worker so pipelines do not deadlock, while still preferring
-                    // larger workers (`oversized_penalty == 0`) when available.
-                    (1u8, w.capacity_vcpus, w.capacity_memory_mb)
-                } else {
-                    return None;
-                };
+                let (oversized_penalty, res_vcpus, res_mem) = Self::evaluate_worker_fit(w, demand)?;
                 let load_milli = Self::worker_load_milli(w);
                 Some((oversized_penalty, load_milli, rank, wid, res_vcpus, res_mem))
             })
@@ -1035,10 +1082,42 @@ impl WorkerRegistry {
         a == b || a == "*" || b == "*"
     }
 
+    pub(super) fn select_next_pool_waiter_ticket(
+        queue: &VecDeque<QueuedWaiter>,
+        pool: &str,
+    ) -> Option<u64> {
+        let oldest = queue.iter().find(|w| Self::pools_match(&w.pool, pool))?;
+        if oldest.bypass_count >= POOL_A_MAX_SHORT_STEP_BYPASSES {
+            return Some(oldest.ticket_id);
+        }
+        queue
+            .iter()
+            .filter(|w| Self::pools_match(&w.pool, pool))
+            .min_by_key(|w| w.demand.scheduling_key(w.ticket_id))
+            .map(|w| w.ticket_id)
+    }
+
+    pub(super) fn claim_pool_waiter_ticket(
+        queue: &mut VecDeque<QueuedWaiter>,
+        claimed_ticket: u64,
+        pool: &str,
+    ) {
+        let Some(pos) = queue.iter().position(|w| w.ticket_id == claimed_ticket) else {
+            return;
+        };
+        for entry in queue.iter_mut().take(pos) {
+            if Self::pools_match(&entry.pool, pool) {
+                entry.bypass_count = entry.bypass_count.saturating_add(1);
+            }
+        }
+        queue.remove(pos);
+    }
+
     /// Reserves capacity for a queued waiter while preserving lock order (`wait_queue` -> `state`).
-    /// On pools with `>= 2` healthy workers, if the pool head waiter is oversized for every worker,
-    /// reserve only the single least-loaded worker for the head waiter so smaller non-oversized
-    /// waiters behind it can backfill onto the remaining workers without starving the head waiter.
+    /// Applies bounded fast-lane / SJF ordering with anti-starvation bypass caps. On pools with
+    /// `>= 2` healthy workers, reserves only the single least-loaded worker for a waiting head
+    /// when it is oversized or strictly lower-priority and currently unplaceable, so faster steps
+    /// behind it can backfill onto the remaining workers without starving the head waiter.
     pub(super) fn try_reserve_for_waiter(
         self: &Arc<Self>,
         ticket_id: u64,
@@ -1047,15 +1126,15 @@ impl WorkerRegistry {
         demand: StepResourceDemand,
         excluded_workers: &HashSet<String>,
     ) -> Option<WorkerSlotLease> {
-        let q = self
+        let mut q = self
             .wait_queue
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let head = q.iter().find(|w| Self::pools_match(&w.pool, pool))?;
-        let head_ticket = head.ticket_id;
-        let head_pool = head.pool.clone();
-        let head_demand = head.demand;
-        let head_excluded = head.excluded_workers.clone();
+        let selected_ticket = Self::select_next_pool_waiter_ticket(&q, pool)?;
+        let selected_head = q.iter().find(|w| w.ticket_id == selected_ticket)?;
+        let head_pool = selected_head.pool.clone();
+        let head_demand = selected_head.demand;
+        let head_excluded = selected_head.excluded_workers.clone();
 
         let now = unix_now_ms();
         let ttl = self.heartbeat_ttl_ms;
@@ -1067,15 +1146,17 @@ impl WorkerRegistry {
             self.topology_version.fetch_add(1, Ordering::Release);
         }
 
-        if head_ticket == ticket_id {
-            return self.try_reserve_resources_inner(
+        if selected_ticket == ticket_id {
+            let lease = self.try_reserve_resources_inner(
                 &mut state,
                 pool,
                 repo_id,
                 demand,
                 None,
                 excluded_workers,
-            );
+            )?;
+            Self::claim_pool_waiter_ticket(&mut q, ticket_id, pool);
+            return Some(lease);
         }
 
         // If the head waiter excluded specific workers (e.g., transport retry), allow waiters
@@ -1095,6 +1176,7 @@ impl WorkerRegistry {
                 None,
                 &backfill_excluded,
             ) {
+                Self::claim_pool_waiter_ticket(&mut q, ticket_id, pool);
                 return Some(lease);
             }
         }
@@ -1112,10 +1194,6 @@ impl WorkerRegistry {
         let head_is_oversized = head_pool_workers
             .iter()
             .all(|w| w.capacity_vcpus < head_vcpus || w.capacity_memory_mb < head_mem);
-        if !head_is_oversized {
-            return None;
-        }
-
         let req_vcpus = demand.vcpus.max(1);
         let req_mem = demand.memory_mb.max(1);
         let waiter_fits_somewhere = state
@@ -1123,7 +1201,12 @@ impl WorkerRegistry {
             .values()
             .filter(|w| pool == "*" || w.pool == pool)
             .any(|w| w.capacity_vcpus >= req_vcpus && w.capacity_memory_mb >= req_mem);
-        if !waiter_fits_somewhere {
+        let head_can_fit_now = head_pool_workers
+            .iter()
+            .any(|w| Self::evaluate_worker_fit(w, head_demand).is_some());
+        let allow_fast_lane_backfill =
+            demand.scheduling_tier() < head_demand.scheduling_tier() && !head_can_fit_now;
+        if !(head_is_oversized && waiter_fits_somewhere) && !allow_fast_lane_backfill {
             return None;
         }
 
@@ -1137,14 +1220,16 @@ impl WorkerRegistry {
                 )
             })
             .map(|w| w.worker_id.clone())?;
-        self.try_reserve_resources_inner(
+        let lease = self.try_reserve_resources_inner(
             &mut state,
             pool,
             repo_id,
             demand,
             Some(&reserved_worker_id),
             excluded_workers,
-        )
+        )?;
+        Self::claim_pool_waiter_ticket(&mut q, ticket_id, pool);
+        Some(lease)
     }
 
     /// Reserves on the fast path only when no matching waiter is already queued, preventing
@@ -1528,6 +1613,7 @@ impl<'a> QueueWaiterGuard<'a> {
             ticket_id,
             pool: pool.to_string(),
             demand,
+            bypass_count: 0,
             excluded_workers: excluded_workers.clone(),
         });
         registry.queued_steps.fetch_add(1, Ordering::AcqRel);

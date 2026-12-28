@@ -2722,3 +2722,127 @@ async fn issue_384_execute_patch_reports_relative_path_on_permission_denied_mate
         "error message leaked host workspace path: {msg}"
     );
 }
+
+#[tokio::test]
+async fn issue_373_cross_run_step_concurrency_max_parallel_1_and_fast_lane_priority() {
+    use std::sync::atomic::AtomicUsize;
+
+    struct TrackingRunner {
+        active_cov: Arc<AtomicUsize>,
+        peak_cov: Arc<AtomicUsize>,
+    }
+
+    #[async_trait::async_trait]
+    impl sumex_runner::SandboxRunner for TrackingRunner {
+        fn backend_name(&self) -> &'static str {
+            "tracking_mock"
+        }
+
+        async fn execute_step(
+            &self,
+            _ws: &std::path::Path,
+            step: &sumex_core::StepSpec,
+        ) -> Result<sumex_runner::StepExecutionOutput, sumex_runner::RunnerError> {
+            if step.id == "test-coverage" {
+                let cur = self.active_cov.fetch_add(1, Ordering::SeqCst) + 1;
+                self.peak_cov.fetch_max(cur, Ordering::SeqCst);
+                tokio::time::sleep(std::time::Duration::from_millis(35)).await;
+                self.active_cov.fetch_sub(1, Ordering::SeqCst);
+            }
+            Ok(sumex_runner::StepExecutionOutput {
+                exit_code: 0,
+                stdout: b"ok".to_vec(),
+                stderr: Vec::new(),
+                duration_ms: 5,
+                vm_boot_ms: 0,
+                runner_backend: "tracking_mock".into(),
+                worker_id: None,
+                l1_cache_hits: 0,
+                blobs_fetched: 0,
+                compile_cache_seed_outcome: None,
+                compile_cache_seed_ms: 0,
+                compiler_cache_hits: 0,
+                compiler_cache_misses: 0,
+                seed_hydration_outcome: None,
+                seed_hydration_ms: 0,
+                mutant_cache_updates: Vec::new(),
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo_dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(repo_dir.path().join(".sumex")).unwrap();
+    std::fs::write(repo_dir.path().join("lib.rs"), "pub fn ok() {}\n").unwrap();
+    let pipeline_ts = r#"
+        import { definePipeline, step } from "@sumex/sdk";
+        export default definePipeline({
+            name: "issue-373-burst",
+            steps: [
+                step("test-coverage", {
+                    command: ["true"],
+                    inputs: ["lib.rs"],
+                    cache_policy: "disabled",
+                    concurrency: { group: "cargo-llvm-cov", max_parallel: 1 },
+                    priority: "heavy",
+                }),
+                step("fmt", {
+                    command: ["true"],
+                    inputs: ["lib.rs"],
+                    cache_policy: "disabled",
+                    priority: "light",
+                }),
+            ],
+        });
+    "#;
+    std::fs::write(repo_dir.path().join(".sumex/pipeline.ts"), pipeline_ts).unwrap();
+
+    // Direct verification that sort_wave_lpt orders High -> Normal -> Low.
+    let dag = sumex_dsl::evaluate_pipeline_ts(pipeline_ts).unwrap();
+    let mut wave = vec!["test-coverage".to_string(), "fmt".to_string()];
+    crate::engine::runner::sort_wave_lpt(&mut wave, &dag, &std::collections::HashMap::new());
+    assert_eq!(wave, vec!["fmt", "test-coverage"]);
+
+    let active_cov = Arc::new(AtomicUsize::new(0));
+    let peak_cov = Arc::new(AtomicUsize::new(0));
+    let cas = sumex_core::CasStore::open(dir.path().join("cas"))
+        .await
+        .unwrap();
+    let engine = Arc::new(SumexEngine::new(
+        cas,
+        Arc::new(TrackingRunner {
+            active_cov: active_cov.clone(),
+            peak_cov: peak_cov.clone(),
+        }),
+        None,
+        None,
+        sumex_policy::AuditLog::open(dir.path().join("audit.jsonl")).unwrap(),
+        None,
+        sumex_policy::SecretVault::new(),
+    ));
+
+    let mut handles = Vec::new();
+    for idx in 0..3 {
+        let eng = engine.clone();
+        let ws = repo_dir.path().to_path_buf();
+        handles.push(tokio::spawn(async move {
+            let mut sub = issue_331_mk_sub(&format!("acme/burst-{idx}"));
+            sub.base_commit = String::new();
+            eng.execute_patch_with_options(
+                sub,
+                TrustedExecutionOptions {
+                    trusted_base_repo: Some(ws),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+        }));
+    }
+    for h in handles {
+        let res = h.await.unwrap().unwrap();
+        assert_eq!(res.state, "PASSED");
+    }
+    assert_eq!(peak_cov.load(Ordering::SeqCst), 1);
+    assert_eq!(active_cov.load(Ordering::SeqCst), 0);
+}

@@ -358,8 +358,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 3072,
-            },
+                memory_mb: 3072, ..Default::default() },
             Duration::from_millis(200),
         )
         .await
@@ -377,8 +376,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 2048,
-            },
+                memory_mb: 2048, ..Default::default() },
             Duration::from_millis(200),
         )
         .await
@@ -393,8 +391,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
                 "org/app",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 256,
-                },
+                    memory_mb: 256, ..Default::default() },
                 Duration::from_millis(30),
             )
             .await
@@ -410,8 +407,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024,
-            },
+                memory_mb: 1024, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -422,8 +418,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024,
-            },
+                memory_mb: 1024, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -434,8 +429,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024,
-            },
+                memory_mb: 1024, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -455,8 +449,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
                 "org/app",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 2048,
-                },
+                    memory_mb: 2048, ..Default::default() },
                 Duration::from_millis(30),
             )
             .await
@@ -478,8 +471,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 8,
-                memory_mb: 8192,
-            },
+                memory_mb: 8192, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -492,8 +484,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 256,
-            },
+                memory_mb: 256, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -519,8 +510,7 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 8,
-                memory_mb: 8192,
-            },
+                memory_mb: 8192, ..Default::default() },
             Duration::from_millis(100),
         )
         .await
@@ -601,8 +591,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 1024,
-            },
+                memory_mb: 1024, ..Default::default() },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -620,8 +609,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 4,
-                        memory_mb: 1024,
-                    },
+                        memory_mb: 1024, ..Default::default() },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -646,8 +634,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 1,
-                        memory_mb: 256,
-                    },
+                        memory_mb: 256, ..Default::default() },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -668,8 +655,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 512,
-            },
+                memory_mb: 512, ..Default::default() },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -687,8 +673,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 4,
-                        memory_mb: 1024,
-                    },
+                        memory_mb: 1024, ..Default::default() },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -711,8 +696,7 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 1,
-                        memory_mb: 256,
-                    },
+                        memory_mb: 256, ..Default::default() },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -782,8 +766,7 @@ async fn fifo_queue_dropping_cancelled_head_immediately_promotes_next_waiter() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 512,
-            },
+                memory_mb: 512, ..Default::default() },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -798,7 +781,7 @@ async fn fifo_queue_dropping_cancelled_head_immediately_promotes_next_waiter() {
                 res = reg.acquire_worker_resources_queued_bounded(
                     "warm",
                     "org/repo",
-                    StepResourceDemand { vcpus: 4, memory_mb: 1024 },
+                    StepResourceDemand { vcpus: 4, memory_mb: 1024 , ..Default::default() },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 ) => Some(res),
@@ -816,8 +799,7 @@ async fn fifo_queue_dropping_cancelled_head_immediately_promotes_next_waiter() {
                 "org/repo",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 256,
-                },
+                    memory_mb: 256, ..Default::default() },
                 Duration::from_secs(5),
                 Some(Duration::from_secs(5)),
             )
@@ -1045,4 +1027,590 @@ fn step_manifest_filter_retains_cargo_workspace_entrypoints_configs_and_upstream
     let (bad_upstream_entries, _) =
         build_workspace_manifest(root, &scoped_step, &bad_upstream_ctx).unwrap();
     assert_eq!(bad_upstream_entries.len(), full_entries.len());
+}
+
+#[tokio::test]
+async fn issue_373_step_resource_demand_tiers_and_fast_lane_sjf_with_bypass_cap() {
+    // Verify StepResourceDemand::from_step extracts all fields from StepSpec.
+    let mut step_spec = mk_test_step("cov", vec!["cargo", "llvm-cov"]);
+    step_spec.resources.vcpus = 4;
+    step_spec.resources.memory_mb = 4096;
+    step_spec.resources.timeout_ms = 120_000;
+    step_spec.priority = sumex_core::StepPriority::High;
+    assert_eq!(
+        StepResourceDemand::from_step(&step_spec),
+        StepResourceDemand {
+            vcpus: 4,
+            memory_mb: 4096,
+            timeout_ms: 120_000,
+            priority: sumex_core::StepPriority::High,
+        }
+    );
+
+    // Explicit priorities override resource heuristics.
+    let explicit_high = StepResourceDemand {
+        vcpus: 8,
+        memory_mb: 16384,
+        timeout_ms: 900_000,
+        priority: sumex_core::StepPriority::High,
+    };
+    assert_eq!(explicit_high.scheduling_tier(), 0);
+
+    let explicit_low = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: 256,
+        timeout_ms: 5_000,
+        priority: sumex_core::StepPriority::Low,
+    };
+    assert_eq!(explicit_low.scheduling_tier(), 2);
+
+    // Legacy unspecified timeout stays Normal tier 1 (strict FIFO).
+    assert_eq!(StepResourceDemand::default().scheduling_tier(), 1);
+
+    // Automatic heuristics for Normal priority:
+    let fast_boundary = StepResourceDemand {
+        vcpus: FAST_LANE_MAX_VCPUS,
+        memory_mb: FAST_LANE_MAX_MEMORY_MB,
+        timeout_ms: FAST_LANE_MAX_TIMEOUT_MS,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    assert_eq!(fast_boundary.scheduling_tier(), 0);
+
+    let mid_vcpu = StepResourceDemand {
+        vcpus: FAST_LANE_MAX_VCPUS + 1,
+        memory_mb: FAST_LANE_MAX_MEMORY_MB,
+        timeout_ms: FAST_LANE_MAX_TIMEOUT_MS,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    assert_eq!(mid_vcpu.scheduling_tier(), 1);
+
+    let heavy_vcpu = StepResourceDemand {
+        vcpus: HEAVY_LANE_MIN_VCPUS,
+        memory_mb: 512,
+        timeout_ms: 60_000,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    let heavy_mem = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: HEAVY_LANE_MIN_MEMORY_MB,
+        timeout_ms: 60_000,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    let heavy_timeout = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: 512,
+        timeout_ms: HEAVY_LANE_MIN_TIMEOUT_MS,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    assert_eq!(heavy_vcpu.scheduling_tier(), 2);
+    assert_eq!(heavy_mem.scheduling_tier(), 2);
+    assert_eq!(heavy_timeout.scheduling_tier(), 2);
+
+    // Pure queue selection + anti-starvation bypass cap verification.
+    let heavy = StepResourceDemand {
+        vcpus: 4,
+        memory_mb: 4096,
+        timeout_ms: 600_000,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    let fast_a = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: 512,
+        timeout_ms: 30_000,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    let fast_b = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: 512,
+        timeout_ms: 10_000,
+        priority: sumex_core::StepPriority::Normal,
+    };
+    let mut q = std::collections::VecDeque::from([
+        QueuedWaiter {
+            ticket_id: 1,
+            pool: "warm".into(),
+            demand: heavy,
+            bypass_count: 0,
+            excluded_workers: HashSet::new(),
+        },
+        QueuedWaiter {
+            ticket_id: 2,
+            pool: "warm".into(),
+            demand: fast_a,
+            bypass_count: 0,
+            excluded_workers: HashSet::new(),
+        },
+        QueuedWaiter {
+            ticket_id: 3,
+            pool: "warm".into(),
+            demand: fast_b,
+            bypass_count: 0,
+            excluded_workers: HashSet::new(),
+        },
+        QueuedWaiter {
+            ticket_id: 4,
+            pool: "warm".into(),
+            demand: fast_a,
+            bypass_count: 0,
+            excluded_workers: HashSet::new(),
+        },
+    ]);
+
+    // 1st claim picks shortest fast job (ticket 3, 10s), incrementing bypass on tickets 1 & 2.
+    assert_eq!(
+        WorkerRegistry::select_next_pool_waiter_ticket(&q, "warm"),
+        Some(3)
+    );
+    WorkerRegistry::claim_pool_waiter_ticket(&mut q, 3, "warm");
+    assert_eq!(q[0].bypass_count, 1);
+    assert_eq!(q[1].bypass_count, 1);
+
+    // 2nd claim picks next fast job (ticket 2, 30s), hitting bypass cap (2) on ticket 1.
+    assert_eq!(
+        WorkerRegistry::select_next_pool_waiter_ticket(&q, "warm"),
+        Some(2)
+    );
+    WorkerRegistry::claim_pool_waiter_ticket(&mut q, 2, "warm");
+    assert_eq!(q[0].bypass_count, POOL_A_MAX_SHORT_STEP_BYPASSES);
+
+    // 3rd claim MUST promote oldest heavy ticket 1 unconditionally (anti-starvation).
+    assert_eq!(
+        WorkerRegistry::select_next_pool_waiter_ticket(&q, "warm"),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn issue_373_multi_worker_fast_lane_backfills_while_heavy_waits_to_drain() {
+    let dir = tempfile::tempdir().unwrap();
+    let cas = CasStore::open(dir.path()).await.unwrap();
+    let registry = Arc::new(WorkerRegistry::new(cas, 30_000));
+
+    for name in ["w0", "w1", "w2"] {
+        registry.register_worker(&pb::RegisterWorkerRequest {
+            worker_id: name.into(),
+            endpoint: format!("http://127.0.0.1:5200{name}"),
+            pool: "burst".into(),
+            backend: "local_isolated".into(),
+            max_slots: 4,
+            capacity_vcpus: 4,
+            capacity_memory_mb: 4096,
+            boot_nonce: String::new(),
+        });
+    }
+
+    // Spread load across 3 workers: one full (4/4), two partially occupied (2/4 each).
+    let hold_full = registry
+        .acquire_worker_resources(
+            "burst",
+            "org/repo-full",
+            StepResourceDemand {
+                vcpus: 4,
+                memory_mb: 4096,
+                ..Default::default()
+            },
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+    let hold_half_a = registry
+        .acquire_worker_resources(
+            "burst",
+            "org/repo-a",
+            StepResourceDemand {
+                vcpus: 2,
+                memory_mb: 1024,
+                ..Default::default()
+            },
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+    let hold_half_b = registry
+        .acquire_worker_resources(
+            "burst",
+            "org/repo-b",
+            StepResourceDemand {
+                vcpus: 2,
+                memory_mb: 1024,
+                ..Default::default()
+            },
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+    assert_ne!(hold_full.worker_id, hold_half_a.worker_id);
+    assert_ne!(hold_full.worker_id, hold_half_b.worker_id);
+    assert_ne!(hold_half_a.worker_id, hold_half_b.worker_id);
+
+    // Enqueue a heavy 4-vCPU step that already exhausted its bypass cap, plus a fast 1-vCPU step.
+    let heavy_demand = StepResourceDemand {
+        vcpus: 4,
+        memory_mb: 4096,
+        timeout_ms: 600_000,
+        priority: sumex_core::StepPriority::Low,
+    };
+    let light_demand = StepResourceDemand {
+        vcpus: 1,
+        memory_mb: 512,
+        timeout_ms: 30_000,
+        priority: sumex_core::StepPriority::High,
+    };
+    let empty_excl = HashSet::new();
+    let heavy_guard = QueueWaiterGuard::enter(&registry, "burst", heavy_demand, &empty_excl);
+    {
+        let mut q = registry.wait_queue.lock().unwrap();
+        q[0].bypass_count = POOL_A_MAX_SHORT_STEP_BYPASSES;
+    }
+    let light_guard = QueueWaiterGuard::enter(&registry, "burst", light_demand, &empty_excl);
+
+    // Heavy head cannot fit anywhere yet.
+    assert!(
+        registry
+            .try_reserve_for_waiter(
+                heavy_guard.ticket_id,
+                "burst",
+                "org/heavy",
+                heavy_demand,
+                &empty_excl,
+            )
+            .is_none()
+    );
+
+    // Reserved least-loaded worker is min by (in_flight, load_milli, worker_id) among the two 2/4 workers.
+    let reserved_wid = hold_half_a.worker_id.clone().min(hold_half_b.worker_id.clone());
+    let expected_backfill_wid = if reserved_wid == hold_half_a.worker_id {
+        hold_half_b.worker_id.clone()
+    } else {
+        hold_half_a.worker_id.clone()
+    };
+
+    // Fast-lane step immediately backfills onto the non-reserved 2/4 worker!
+    let light_lease = registry
+        .try_reserve_for_waiter(
+            light_guard.ticket_id,
+            "burst",
+            "org/light",
+            light_demand,
+            &empty_excl,
+        )
+        .expect("light fast-lane step must backfill onto non-reserved worker");
+    assert_eq!(light_lease.worker_id, expected_backfill_wid);
+    drop(light_guard);
+
+    // Releasing the reserved worker immediately lets the heavy step claim it!
+    if reserved_wid == hold_half_a.worker_id {
+        drop(hold_half_a);
+    } else {
+        drop(hold_half_b);
+    }
+    let heavy_lease = registry
+        .try_reserve_for_waiter(
+            heavy_guard.ticket_id,
+            "burst",
+            "org/heavy",
+            heavy_demand,
+            &empty_excl,
+        )
+        .expect("heavy head must immediately claim drained reserved worker");
+    assert_eq!(heavy_lease.worker_id, reserved_wid);
+    drop(heavy_guard);
+    drop(heavy_lease);
+    drop(light_lease);
+    drop(hold_full);
+
+    // Direct evaluate_worker_fit check: occupied_slots == 0 with non-zero used_vcpus must reject oversized.
+    let partially_used_worker = WorkerInfo {
+        worker_id: "w-used".into(),
+        endpoint: "http://127.0.0.1:52999".into(),
+        pool: "burst".into(),
+        backend: "local_isolated".into(),
+        max_slots: 4,
+        effective_slots: 4,
+        in_flight: 0,
+        reported_active_slots: 0,
+        capacity_vcpus: 4,
+        used_vcpus: 1,
+        capacity_memory_mb: 4096,
+        used_memory_mb: 0,
+        l1_cached_blobs: 0,
+        pressure: None,
+        pressure_tier: PressureTier::Normal,
+        last_seen_unix_ms: 0,
+    };
+    assert_eq!(
+        WorkerRegistry::evaluate_worker_fit(
+            &partially_used_worker,
+            StepResourceDemand {
+                vcpus: 5,
+                memory_mb: 512,
+                ..Default::default()
+            }
+        ),
+        None
+    );
+    let mem_used_worker = WorkerInfo {
+        used_vcpus: 0,
+        used_memory_mb: 512,
+        ..partially_used_worker
+    };
+    assert_eq!(
+        WorkerRegistry::evaluate_worker_fit(
+            &mem_used_worker,
+            StepResourceDemand {
+                vcpus: 1,
+                memory_mb: 5000,
+                ..Default::default()
+            }
+        ),
+        None
+    );
+
+    // Equal-tier and head-can-fit backfill boundary checks on 2 idle/partially-used 4/4096 workers.
+    let dir2 = tempfile::tempdir().unwrap();
+    let cas2 = CasStore::open(dir2.path()).await.unwrap();
+    let reg2 = Arc::new(WorkerRegistry::new(cas2, 30_000));
+    for name in ["a", "b"] {
+        reg2.register_worker(&pb::RegisterWorkerRequest {
+            worker_id: name.into(),
+            endpoint: format!("http://127.0.0.1:5210{name}"),
+            pool: "bf".into(),
+            backend: "local_isolated".into(),
+            max_slots: 4,
+            capacity_vcpus: 4,
+            capacity_memory_mb: 4096,
+            boot_nonce: String::new(),
+        });
+    }
+    let h_a = reg2
+        .acquire_worker_resources(
+            "bf",
+            "org/a",
+            StepResourceDemand {
+                vcpus: 2,
+                memory_mb: 1024,
+                ..Default::default()
+            },
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+    let h_b = reg2
+        .acquire_worker_resources(
+            "bf",
+            "org/b",
+            StepResourceDemand {
+                vcpus: 2,
+                memory_mb: 1024,
+                ..Default::default()
+            },
+            Duration::from_millis(100),
+        )
+        .await
+        .unwrap();
+
+    // 1. Exact capacity (4, 4096) head is NOT oversized -> same-tier waiter must NOT backfill.
+    {
+        let exact_head = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 4,
+                memory_mb: 4096,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        let same_tier_w = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 1,
+                memory_mb: 512,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        assert!(
+            reg2.try_reserve_for_waiter(
+                same_tier_w.ticket_id,
+                "bf",
+                "org/w",
+                StepResourceDemand {
+                    vcpus: 1,
+                    memory_mb: 512,
+                    ..Default::default()
+                },
+                &empty_excl,
+            )
+            .is_none()
+        );
+        drop(same_tier_w);
+        drop(exact_head);
+    }
+
+    // 1b. Non-oversized head (3, 512) with 2 vCPU used on each worker -> must NOT backfill
+    //     (kills `capacity_vcpus < head_vcpus` -> `>` at head_is_oversized).
+    {
+        let narrow_head = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 3,
+                memory_mb: 512,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        let small_w = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 1,
+                memory_mb: 512,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        assert!(
+            reg2.try_reserve_for_waiter(
+                small_w.ticket_id,
+                "bf",
+                "org/w",
+                StepResourceDemand {
+                    vcpus: 1,
+                    memory_mb: 512,
+                    ..Default::default()
+                },
+                &empty_excl,
+            )
+            .is_none()
+        );
+        drop(small_w);
+        drop(narrow_head);
+    }
+
+    // 2. Oversized only by memory (4, 4097) at same tier -> non-oversized waiter MUST backfill.
+    {
+        let mem_over_head = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 4,
+                memory_mb: 4097,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        let small_w = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 1,
+                memory_mb: 512,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        let bf_lease = reg2
+            .try_reserve_for_waiter(
+                small_w.ticket_id,
+                "bf",
+                "org/w",
+                StepResourceDemand {
+                    vcpus: 1,
+                    memory_mb: 512,
+                    ..Default::default()
+                },
+                &empty_excl,
+            )
+            .expect("memory-oversized head must allow small backfill at same tier");
+        drop(bf_lease);
+        drop(small_w);
+        drop(mem_over_head);
+    }
+
+    // 3. Low head (4, 4096) with same-tier Low waiter -> must NOT backfill (kills `<` -> `<=`).
+    {
+        let low_head = QueueWaiterGuard::enter(&reg2, "bf", heavy_demand, &empty_excl);
+        let low_small = StepResourceDemand {
+            vcpus: 1,
+            memory_mb: 512,
+            timeout_ms: heavy_demand.timeout_ms,
+            priority: sumex_core::StepPriority::Low,
+        };
+        let low_w = QueueWaiterGuard::enter(&reg2, "bf", low_small, &empty_excl);
+        assert!(
+            reg2.try_reserve_for_waiter(low_w.ticket_id, "bf", "org/lw", low_small, &empty_excl)
+                .is_none()
+        );
+        drop(low_w);
+        drop(low_head);
+    }
+
+    // 4. Low head with bypass_count at cap when one worker IS idle (head_can_fit_now == true) ->
+    //    High waiter must NOT backfill ahead of the runnable head.
+    drop(h_a);
+    {
+        let low_head = QueueWaiterGuard::enter(&reg2, "bf", heavy_demand, &empty_excl);
+        {
+            let mut q = reg2.wait_queue.lock().unwrap();
+            q[0].bypass_count = POOL_A_MAX_SHORT_STEP_BYPASSES;
+        }
+        let high_w = QueueWaiterGuard::enter(&reg2, "bf", light_demand, &empty_excl);
+        assert!(
+            reg2.try_reserve_for_waiter(
+                high_w.ticket_id,
+                "bf",
+                "org/hw",
+                light_demand,
+                &empty_excl,
+            )
+            .is_none()
+        );
+        drop(high_w);
+        drop(low_head);
+    }
+    drop(h_b);
+
+    // 5. Both workers idle: memory-oversized head (4, 4097) + oversized waiter (1, 5000) ->
+    //    waiter does NOT fit anywhere (`&&` must not become `||`), so no backfill lease.
+    {
+        let mem_over_head = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 4,
+                memory_mb: 4097,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        let over_w = QueueWaiterGuard::enter(
+            &reg2,
+            "bf",
+            StepResourceDemand {
+                vcpus: 1,
+                memory_mb: 5000,
+                ..Default::default()
+            },
+            &empty_excl,
+        );
+        assert!(
+            reg2.try_reserve_for_waiter(
+                over_w.ticket_id,
+                "bf",
+                "org/ow",
+                StepResourceDemand {
+                    vcpus: 1,
+                    memory_mb: 5000,
+                    ..Default::default()
+                },
+                &empty_excl,
+            )
+            .is_none()
+        );
+        drop(over_w);
+        drop(mem_over_head);
+    }
 }
