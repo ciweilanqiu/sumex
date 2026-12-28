@@ -204,6 +204,7 @@ Distributed worker binary run either as long-lived **Pool A** workers (`--contro
 | `--max-slots` | `SUMEX_WORKER_MAX_SLOTS` | `4` | Maximum concurrent step execution slots |
 | `--capacity-vcpus` | `SUMEX_WORKER_CAPACITY_VCPUS` | OS/cgroup parallelism | Advertised vCPU capacity for weighted scheduling |
 | `--capacity-memory-mb` | `SUMEX_WORKER_CAPACITY_MEMORY_MB` | Cgroup/host RAM (or `max_slots * 2048`) | Advertised memory capacity in MiB for weighted scheduling |
+| `--cargo-build-jobs` | `SUMEX_WORKER_CARGO_BUILD_JOBS` | `None` | Optional `CARGO_BUILD_JOBS` cap (`>= 1`) enforced across all Cargo invocations on this worker (overrides untrusted `step.env` and applies even with `--no-toolchain-cache`) |
 | `--data-dir` | `SUMEX_WORKER_DATA_DIR` | `.sumex-worker` | Directory for isolated worker L1 CAS blob cache (`L1CasStore`) |
 | `--toolchains-dir` | `SUMEX_WORKER_TOOLCHAINS_DIR` | `<data_dir>/toolchains` | Persistent toolchain cache root directory (`ToolchainCacheLayout`) |
 | `--no-toolchain-cache` | `SUMEX_WORKER_NO_TOOLCHAIN_CACHE` | `false` | Disable automatic `ToolchainCacheLayout` env injection (`GOCACHE`, `GOMODCACHE`, `MAVEN_OPTS`, `npm_config_cache`, `BUN_INSTALL_CACHE_DIR`, `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `PLAYWRIGHT_BROWSERS_PATH`) |
