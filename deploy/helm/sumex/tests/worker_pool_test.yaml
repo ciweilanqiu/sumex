@@ -38,6 +38,15 @@ tests:
       - contains:
           path: spec.template.spec.containers[0].args
           content: "--max-cargo-target-gb=8"
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: "--capacity-vcpus=8"
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: "--capacity-memory-mb=16384"
+      - notContains:
+          path: spec.template.spec.containers[0].args
+          content: "--cargo-build-jobs=2"
       - equal:
           path: spec.template.spec.containers[0].securityContext.runAsNonRoot
           value: true
@@ -398,3 +407,21 @@ tests:
             namespaceSelector:
               matchLabels:
                 env: extra-grpc
+
+  - it: renders optional workerPool capacityVcpus, capacityMemoryMb, and cargoBuildJobs flags when set
+    templates:
+      - templates/worker-deployment.yaml
+    set:
+      workerPool.capacityVcpus: 8
+      workerPool.capacityMemoryMb: 16384
+      workerPool.cargoBuildJobs: 2
+    asserts:
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--capacity-vcpus=8"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--capacity-memory-mb=16384"
+      - contains:
+          path: spec.template.spec.containers[0].args
+          content: "--cargo-build-jobs=2"

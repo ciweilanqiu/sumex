@@ -121,6 +121,10 @@ struct Args {
     #[arg(long, env = "SUMEX_WORKER_CAPACITY_MEMORY_MB")]
     capacity_memory_mb: Option<u32>,
 
+    /// Optional CARGO_BUILD_JOBS cap enforced for all Cargo invocations on this worker (must be >= 1)
+    #[arg(long, env = "SUMEX_WORKER_CARGO_BUILD_JOBS")]
+    cargo_build_jobs: Option<u32>,
+
     /// Local directory for worker L1 CAS blob cache
     #[arg(long, env = "SUMEX_WORKER_DATA_DIR", default_value = ".sumex-worker")]
     data_dir: PathBuf,
@@ -508,6 +512,20 @@ fn build_worker_extra_env(
         share_cargo_target,
         |key| std::env::var(key).ok(),
     )
+}
+
+fn apply_cargo_build_jobs_override(
+    extra_env: &mut BTreeMap<String, String>,
+    cargo_build_jobs: Option<u32>,
+) -> Result<()> {
+    match cargo_build_jobs {
+        None => Ok(()),
+        Some(0) => anyhow::bail!("--cargo-build-jobs must be >= 1"),
+        Some(jobs) => {
+            extra_env.insert("CARGO_BUILD_JOBS".to_string(), jobs.to_string());
+            Ok(())
+        }
+    }
 }
 
 fn resolve_capacity_vcpus(
@@ -1632,12 +1650,13 @@ async fn run_worker_with_shutdown(
         );
     }
 
-    let extra_env = build_worker_extra_env(
+    let mut extra_env = build_worker_extra_env(
         &args.data_dir,
         args.toolchains_dir.as_deref(),
         args.no_toolchain_cache,
         args.share_cargo_target,
     )?;
+    apply_cargo_build_jobs_override(&mut extra_env, args.cargo_build_jobs)?;
 
     let inner_runner: Arc<dyn SandboxRunner> = match args.runner {
         WorkerRunnerBackend::Local => {
@@ -3648,5 +3667,26 @@ mod tests {
         let (sym_total, _, sym_cov) = slot_dir_sizes_and_mtimes(&sym_slot);
         assert_eq!(sym_total, 123);
         assert!(sym_cov.is_none());
+    }
+
+    #[test]
+    fn issue_373_cargo_build_jobs_override_and_cli_parsing() {
+        let mut env = BTreeMap::new();
+        apply_cargo_build_jobs_override(&mut env, None).unwrap();
+        assert!(!env.contains_key("CARGO_BUILD_JOBS"));
+
+        apply_cargo_build_jobs_override(&mut env, Some(2)).unwrap();
+        assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("2"));
+
+        // Overwrites any pre-existing entry.
+        apply_cargo_build_jobs_override(&mut env, Some(4)).unwrap();
+        assert_eq!(env.get("CARGO_BUILD_JOBS").map(String::as_str), Some("4"));
+
+        // Rejects zero.
+        let err = apply_cargo_build_jobs_override(&mut env, Some(0)).unwrap_err();
+        assert!(err.to_string().contains("--cargo-build-jobs must be >= 1"));
+
+        let parsed = Args::try_parse_from(["sumex-worker", "--cargo-build-jobs", "2"]).unwrap();
+        assert_eq!(parsed.cargo_build_jobs, Some(2));
     }
 }

@@ -253,6 +253,24 @@
         "kernelIsolation": { "type": "string", "enum": ["best-effort", "strict", "off"] },
         "sandboxIsolateNetwork": { "type": "boolean" },
         "maxSlots": { "type": "integer", "minimum": 1 },
+        "capacityVcpus": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "null" }
+          ]
+        },
+        "capacityMemoryMb": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "null" }
+          ]
+        },
+        "cargoBuildJobs": {
+          "oneOf": [
+            { "type": "integer", "minimum": 1 },
+            { "type": "null" }
+          ]
+        },
         "heartbeatSecs": { "type": "integer", "minimum": 1 },
         "drainTimeoutSecs": { "type": "integer", "minimum": 0 },
         "terminationGracePeriodSeconds": { "type": "integer", "minimum": 0 },

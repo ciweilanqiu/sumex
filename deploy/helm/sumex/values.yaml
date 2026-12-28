@@ -221,6 +221,11 @@ workerPool:
   kernelIsolation: best-effort
   sandboxIsolateNetwork: false
   maxSlots: 4
+  # Optional explicit advertised vCPU/RAM budgets for weighted Pool A scheduling (null auto-detects from cgroup/host)
+  capacityVcpus: null
+  capacityMemoryMb: null
+  # Optional CARGO_BUILD_JOBS cap enforced on all Rust steps in this worker pool to prevent CPU/IO thrashing
+  cargoBuildJobs: null
   heartbeatSecs: 5
   drainTimeoutSecs: 30
   terminationGracePeriodSeconds: 45
