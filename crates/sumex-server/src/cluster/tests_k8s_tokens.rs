@@ -1642,7 +1642,9 @@ async fn issue_204_boot_nonce_mismatch_rotates_generation_and_prunes_stale_lease
             "org/app",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 2048, ..Default::default() },
+                memory_mb: 2048,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -2021,7 +2023,9 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             "org/repo-1",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 512, ..Default::default() },
+                memory_mb: 512,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
         )
@@ -2033,7 +2037,9 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             "org/repo-2",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 512, ..Default::default() },
+                memory_mb: 512,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
         )
@@ -2050,7 +2056,9 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
                 "org/big",
                 StepResourceDemand {
                     vcpus: 8,
-                    memory_mb: 8192, ..Default::default() },
+                    memory_mb: 8192,
+                    ..Default::default()
+                },
                 Duration::from_secs(5),
                 Some(Duration::from_secs(3)),
             )
@@ -2067,7 +2075,9 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             "org/small",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 512, ..Default::default() },
+                memory_mb: 512,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
         ),
@@ -5071,7 +5081,9 @@ async fn wave_b4_registry_preserves_pressure_respects_active_slots_suppresses_he
                 "org/a",
                 StepResourceDemand {
                     vcpus: 16,
-                    memory_mb: 16384, ..Default::default() },
+                    memory_mb: 16384,
+                    ..Default::default()
+                },
             )
             .is_none()
     );

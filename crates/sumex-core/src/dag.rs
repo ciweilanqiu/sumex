@@ -566,7 +566,10 @@ impl StepSpec {
     }
 
     /// Returns the effective per-group concurrency limit taking `min` of pipeline and step caps.
-    pub fn effective_concurrency_limit(&self, pipeline_limits: &BTreeMap<String, u32>) -> Option<u32> {
+    pub fn effective_concurrency_limit(
+        &self,
+        pipeline_limits: &BTreeMap<String, u32>,
+    ) -> Option<u32> {
         let group = self.effective_concurrency_group()?;
         let pipe_opt = pipeline_limits.get(group).copied();
         let step_opt = self.concurrency.as_ref().and_then(|c| c.max_parallel);
@@ -3925,14 +3928,16 @@ mod tests {
             (r#""heavy""#, StepPriority::Low),
             (r#""background""#, StepPriority::Low),
         ] {
-            assert_eq!(serde_json::from_str::<StepPriority>(json).unwrap(), expected);
+            assert_eq!(
+                serde_json::from_str::<StepPriority>(json).unwrap(),
+                expected
+            );
         }
 
         // Minimal JSON defaults to Normal and None concurrency.
-        let minimal: DagSpec = serde_json::from_str(
-            r#"{"name":"d","steps":[{"id":"s","command":["true"]}]}"#,
-        )
-        .unwrap();
+        let minimal: DagSpec =
+            serde_json::from_str(r#"{"name":"d","steps":[{"id":"s","command":["true"]}]}"#)
+                .unwrap();
         assert_eq!(minimal.steps[0].priority, StepPriority::Normal);
         assert_eq!(minimal.steps[0].concurrency, None);
         assert_eq!(minimal.steps[0].effective_concurrency_group(), None);
@@ -3956,7 +3961,10 @@ mod tests {
             max_parallel: Some(2),
         });
         assert_eq!(s_conc.effective_concurrency_group(), Some("cg"));
-        assert_eq!(s_conc.effective_concurrency_limit(&BTreeMap::new()), Some(2));
+        assert_eq!(
+            s_conc.effective_concurrency_limit(&BTreeMap::new()),
+            Some(2)
+        );
         assert_eq!(s_conc.effective_concurrency_limit(&limits), Some(2));
         limits.insert("cg".to_string(), 1u32);
         assert_eq!(s_conc.effective_concurrency_limit(&limits), Some(1));

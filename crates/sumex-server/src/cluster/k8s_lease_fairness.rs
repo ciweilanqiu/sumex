@@ -16,11 +16,16 @@ pub(super) struct LeaseWaiter {
 }
 
 impl LeaseWaiter {
+    #[cfg(test)]
     pub(super) const fn new(ticket: u64, step_timeout_ms: u64) -> Self {
         Self::with_priority(ticket, step_timeout_ms, 1)
     }
 
-    pub(super) const fn with_priority(ticket: u64, step_timeout_ms: u64, priority_rank: u8) -> Self {
+    pub(super) const fn with_priority(
+        ticket: u64,
+        step_timeout_ms: u64,
+        priority_rank: u8,
+    ) -> Self {
         Self {
             ticket,
             step_timeout_ms,

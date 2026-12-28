@@ -358,7 +358,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 3072, ..Default::default() },
+                memory_mb: 3072,
+                ..Default::default()
+            },
             Duration::from_millis(200),
         )
         .await
@@ -376,7 +378,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 2048, ..Default::default() },
+                memory_mb: 2048,
+                ..Default::default()
+            },
             Duration::from_millis(200),
         )
         .await
@@ -391,7 +395,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
                 "org/app",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 256, ..Default::default() },
+                    memory_mb: 256,
+                    ..Default::default()
+                },
                 Duration::from_millis(30),
             )
             .await
@@ -407,7 +413,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024, ..Default::default() },
+                memory_mb: 1024,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -418,7 +426,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024, ..Default::default() },
+                memory_mb: 1024,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -429,7 +439,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 1024, ..Default::default() },
+                memory_mb: 1024,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -449,7 +461,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
                 "org/app",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 2048, ..Default::default() },
+                    memory_mb: 2048,
+                    ..Default::default()
+                },
                 Duration::from_millis(30),
             )
             .await
@@ -471,7 +485,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 8,
-                memory_mb: 8192, ..Default::default() },
+                memory_mb: 8192,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -484,7 +500,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 1,
-                memory_mb: 256, ..Default::default() },
+                memory_mb: 256,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -510,7 +528,9 @@ async fn resource_weighted_scheduling_isolates_heavy_packs_light_and_handles_ove
             "org/app",
             StepResourceDemand {
                 vcpus: 8,
-                memory_mb: 8192, ..Default::default() },
+                memory_mb: 8192,
+                ..Default::default()
+            },
             Duration::from_millis(100),
         )
         .await
@@ -591,7 +611,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 4,
-                memory_mb: 1024, ..Default::default() },
+                memory_mb: 1024,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -609,7 +631,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 4,
-                        memory_mb: 1024, ..Default::default() },
+                        memory_mb: 1024,
+                        ..Default::default()
+                    },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -634,7 +658,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 1,
-                        memory_mb: 256, ..Default::default() },
+                        memory_mb: 256,
+                        ..Default::default()
+                    },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -655,7 +681,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 512, ..Default::default() },
+                memory_mb: 512,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -673,7 +701,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 4,
-                        memory_mb: 1024, ..Default::default() },
+                        memory_mb: 1024,
+                        ..Default::default()
+                    },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -696,7 +726,9 @@ async fn fifo_queue_prevents_late_arrival_starvation() {
                     "org/repo",
                     StepResourceDemand {
                         vcpus: 1,
-                        memory_mb: 256, ..Default::default() },
+                        memory_mb: 256,
+                        ..Default::default()
+                    },
                     Duration::from_secs(5),
                     Some(Duration::from_secs(5)),
                 )
@@ -766,7 +798,9 @@ async fn fifo_queue_dropping_cancelled_head_immediately_promotes_next_waiter() {
             "org/repo",
             StepResourceDemand {
                 vcpus: 2,
-                memory_mb: 512, ..Default::default() },
+                memory_mb: 512,
+                ..Default::default()
+            },
             Duration::from_secs(5),
             Some(Duration::from_secs(5)),
         )
@@ -799,7 +833,9 @@ async fn fifo_queue_dropping_cancelled_head_immediately_promotes_next_waiter() {
                 "org/repo",
                 StepResourceDemand {
                     vcpus: 1,
-                    memory_mb: 256, ..Default::default() },
+                    memory_mb: 256,
+                    ..Default::default()
+                },
                 Duration::from_secs(5),
                 Some(Duration::from_secs(5)),
             )
@@ -1278,7 +1314,10 @@ async fn issue_373_multi_worker_fast_lane_backfills_while_heavy_waits_to_drain()
     );
 
     // Reserved least-loaded worker is min by (in_flight, load_milli, worker_id) among the two 2/4 workers.
-    let reserved_wid = hold_half_a.worker_id.clone().min(hold_half_b.worker_id.clone());
+    let reserved_wid = hold_half_a
+        .worker_id
+        .clone()
+        .min(hold_half_b.worker_id.clone());
     let expected_backfill_wid = if reserved_wid == hold_half_a.worker_id {
         hold_half_b.worker_id.clone()
     } else {

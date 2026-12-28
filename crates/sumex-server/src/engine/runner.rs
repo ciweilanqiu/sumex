@@ -2551,9 +2551,8 @@ impl SumexEngine {
                         let cancel_rx_step = options.clone();
                         let repo_id_step = sub.repo_id.clone();
                         let pr_key_step = step_pr_key.clone();
-                        let effective_concurrency_group = step
-                            .effective_concurrency_group()
-                            .map(ToString::to_string);
+                        let effective_concurrency_group =
+                            step.effective_concurrency_group().map(ToString::to_string);
                         let pipeline_group_limit =
                             step.effective_concurrency_limit(&dag.concurrency_limits);
                         let ws_root = ws.root.clone();
