@@ -149,6 +149,44 @@ function __validateConcurrencyLimits(limits) {
   }
 }
 
+function __validateStepConcurrency(id, concurrency, concurrencyGroup) {
+  if (concurrency === undefined) {
+    return;
+  }
+  if (concurrencyGroup !== undefined) {
+    throw new Error(`step '${id}' cannot specify both 'concurrency_group' and 'concurrency'`);
+  }
+  if (concurrency === null || typeof concurrency !== "object" || Array.isArray(concurrency)) {
+    throw new Error(`step '${id}' concurrency must be an object`);
+  }
+  __validateConcurrencyGroupName(`step '${id}' concurrency.group`, concurrency.group);
+  if (concurrency.max_parallel !== undefined) {
+    const max = concurrency.max_parallel;
+    if (typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > 64) {
+      throw new Error(`step '${id}' concurrency.max_parallel must be an integer between 1 and 64`);
+    }
+  }
+}
+
+function __validateStepPriority(id, priority) {
+  if (priority === undefined) {
+    return;
+  }
+  if (
+    priority !== "high" &&
+    priority !== "normal" &&
+    priority !== "low" &&
+    priority !== "light" &&
+    priority !== "fast" &&
+    priority !== "heavy" &&
+    priority !== "background"
+  ) {
+    throw new Error(
+      `step '${id}' priority must be one of 'high', 'normal', 'low', 'light', 'fast', 'heavy', or 'background'`,
+    );
+  }
+}
+
 function __isSafeRelPath(raw) {
   if (typeof raw !== "string" || raw.length === 0 || raw.includes("\0")) {
     return false;
@@ -396,6 +434,8 @@ function step(id, config) {
   if (config.concurrency_group !== undefined) {
     __validateConcurrencyGroupName(`step '${id}' concurrency_group`, config.concurrency_group);
   }
+  __validateStepConcurrency(id, config.concurrency, config.concurrency_group);
+  __validateStepPriority(id, config.priority);
   if (config.cancel_on_wave_failure !== undefined && typeof config.cancel_on_wave_failure !== "boolean") {
     throw new Error(`step '${id}' cancel_on_wave_failure must be a boolean`);
   }
@@ -2368,5 +2408,54 @@ export default definePipeline({ name: "cap", steps: [step("ok", { command: ["tru
                 sumex_core::DagError::RequiredDependsOnOnDemand { .. }
             ))
         ));
+    }
+
+    #[test]
+    fn issue_373_parses_and_validates_concurrency_and_priority() {
+        let valid = r#"
+            import { definePipeline, step } from "@sumex/sdk";
+            export default definePipeline({
+                name: "prio-and-conc",
+                steps: [
+                    step("cov", {
+                        command: ["cargo", "llvm-cov"],
+                        concurrency: { group: "cargo-llvm-cov", max_parallel: 1 },
+                        priority: "heavy",
+                    }),
+                    step("fmt", {
+                        command: ["cargo", "fmt", "--check"],
+                        priority: "light",
+                    }),
+                    step("default", { command: ["true"] }),
+                ],
+            });
+        "#;
+        let dag = evaluate_pipeline_ts(valid).unwrap();
+        assert_eq!(
+            dag.steps[0].concurrency,
+            Some(sumex_core::StepConcurrencySpec {
+                group: "cargo-llvm-cov".into(),
+                max_parallel: Some(1),
+            })
+        );
+        assert_eq!(dag.steps[0].priority, sumex_core::StepPriority::Low);
+        assert_eq!(dag.steps[1].priority, sumex_core::StepPriority::High);
+        assert_eq!(dag.steps[2].priority, sumex_core::StepPriority::Normal);
+
+        for invalid in [
+            r#"import { definePipeline, step } from "@sumex/sdk"; export default definePipeline({ name: "x", steps: [step("a", { command: ["true"], concurrency_group: "g", concurrency: { group: "g", max_parallel: 1 } })] });"#,
+            r#"import { definePipeline, step } from "@sumex/sdk"; export default definePipeline({ name: "x", steps: [step("a", { command: ["true"], concurrency: { group: "g", max_parallel: 0 } })] });"#,
+            r#"import { definePipeline, step } from "@sumex/sdk"; export default definePipeline({ name: "x", steps: [step("a", { command: ["true"], concurrency: { group: "g", max_parallel: 65 } })] });"#,
+            r#"import { definePipeline, step } from "@sumex/sdk"; export default definePipeline({ name: "x", steps: [step("a", { command: ["true"], concurrency: { group: "../bad" } })] });"#,
+            r#"import { definePipeline, step } from "@sumex/sdk"; export default definePipeline({ name: "x", steps: [step("a", { command: ["true"], priority: "urgent" as any })] });"#,
+        ] {
+            assert!(
+                matches!(
+                    evaluate_pipeline_ts(invalid),
+                    Err(DslError::SandboxError(_))
+                ),
+                "expected SandboxError for: {invalid}"
+            );
+        }
     }
 }

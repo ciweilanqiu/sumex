@@ -646,6 +646,8 @@ mod tests {
             flakiness: sumex_core::FlakinessConfig::default(),
             distiller: sumex_core::DistillerKind::Auto,
             concurrency_group: None,
+            concurrency: None,
+            priority: sumex_core::StepPriority::Normal,
             services: vec![],
             cancel_on_wave_failure: false,
             blocking: true,

@@ -100,6 +100,18 @@ pub enum DagError {
         group: String,
         reason: &'static str,
     },
+    #[error("step '{step}' cannot specify both 'concurrency_group' and 'concurrency'")]
+    ConflictingConcurrencyConfig { step: String },
+    #[error(
+        "step '{step}' concurrency.max_parallel={limit} for group '{group}' is outside allowed range {min}..={max}"
+    )]
+    InvalidStepConcurrencyLimit {
+        step: String,
+        group: String,
+        limit: u32,
+        min: u32,
+        max: u32,
+    },
     #[error("invalid concurrency_limits key '{group}': {reason}")]
     InvalidConcurrencyLimitKey { group: String, reason: &'static str },
     #[error("concurrency_limits['{group}']={limit} is outside allowed range {min}..={max}")]
@@ -427,6 +439,46 @@ pub struct ServiceSpec {
     pub branch_hook: Option<ServiceBranchHook>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct StepConcurrencySpec {
+    pub group: String,
+    #[serde(default)]
+    pub max_parallel: Option<u32>,
+}
+
+#[derive(
+    Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord, Hash, Default,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum StepPriority {
+    #[serde(alias = "light", alias = "fast")]
+    High,
+    #[default]
+    Normal,
+    #[serde(alias = "heavy", alias = "background")]
+    Low,
+}
+
+impl StepPriority {
+    /// Returns the canonical snake_case scheduling priority label.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "high",
+            Self::Normal => "normal",
+            Self::Low => "low",
+        }
+    }
+
+    /// Returns the ascending scheduling rank (`0` = highest priority, `2` = lowest).
+    pub fn rank(self) -> u8 {
+        match self {
+            Self::High => 0,
+            Self::Normal => 1,
+            Self::Low => 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct StepSpec {
     pub id: String,
@@ -467,6 +519,10 @@ pub struct StepSpec {
     #[serde(default)]
     pub concurrency_group: Option<String>,
     #[serde(default)]
+    pub concurrency: Option<StepConcurrencySpec>,
+    #[serde(default)]
+    pub priority: StepPriority,
+    #[serde(default)]
     pub cancel_on_wave_failure: bool,
     #[serde(default = "default_blocking")]
     pub blocking: bool,
@@ -498,6 +554,27 @@ impl StepSpec {
             vec![self.command.as_slice()]
         } else {
             self.commands.iter().map(Vec::as_slice).collect()
+        }
+    }
+
+    /// Returns the effective cross-run concurrency group name, if any.
+    pub fn effective_concurrency_group(&self) -> Option<&str> {
+        self.concurrency
+            .as_ref()
+            .map(|c| c.group.as_str())
+            .or(self.concurrency_group.as_deref())
+    }
+
+    /// Returns the effective per-group concurrency limit taking `min` of pipeline and step caps.
+    pub fn effective_concurrency_limit(&self, pipeline_limits: &BTreeMap<String, u32>) -> Option<u32> {
+        let group = self.effective_concurrency_group()?;
+        let pipe_opt = pipeline_limits.get(group).copied();
+        let step_opt = self.concurrency.as_ref().and_then(|c| c.max_parallel);
+        match (pipe_opt, step_opt) {
+            (Some(p), Some(s)) => Some(p.min(s)),
+            (Some(p), None) => Some(p),
+            (None, Some(s)) => Some(s),
+            (None, None) => None,
         }
     }
 
@@ -643,6 +720,31 @@ impl DagSpec {
                     group: group.clone(),
                     reason,
                 });
+            }
+            if step.concurrency_group.is_some() && step.concurrency.is_some() {
+                return Err(DagError::ConflictingConcurrencyConfig {
+                    step: step.id.clone(),
+                });
+            }
+            if let Some(ref conc) = step.concurrency {
+                if let Err(reason) = validate_concurrency_group_name(&conc.group) {
+                    return Err(DagError::InvalidConcurrencyGroup {
+                        step: step.id.clone(),
+                        group: conc.group.clone(),
+                        reason,
+                    });
+                }
+                if let Some(limit) = conc.max_parallel
+                    && !(MIN_CONCURRENCY_LIMIT..=MAX_CONCURRENCY_LIMIT).contains(&limit)
+                {
+                    return Err(DagError::InvalidStepConcurrencyLimit {
+                        step: step.id.clone(),
+                        group: conc.group.clone(),
+                        limit,
+                        min: MIN_CONCURRENCY_LIMIT,
+                        max: MAX_CONCURRENCY_LIMIT,
+                    });
+                }
             }
             validate_step_limits(step)?;
             match (!step.command.is_empty(), !step.commands.is_empty()) {
@@ -1466,6 +1568,8 @@ mod tests {
             distiller: DistillerKind::Auto,
             isolation: IsolationTier::Auto,
             concurrency_group: None,
+            concurrency: None,
+            priority: StepPriority::Normal,
             cancel_on_wave_failure: false,
             blocking: true,
             on_demand: false,
@@ -3801,5 +3905,137 @@ mod tests {
                 .unwrap_err(),
             DagError::InvalidPipelineSchedule { .. }
         ));
+    }
+
+    #[test]
+    fn issue_373_validates_step_concurrency_spec_and_priority_lanes() {
+        assert_eq!(StepPriority::High.as_str(), "high");
+        assert_eq!(StepPriority::Normal.as_str(), "normal");
+        assert_eq!(StepPriority::Low.as_str(), "low");
+        assert_eq!(StepPriority::High.rank(), 0);
+        assert_eq!(StepPriority::Normal.rank(), 1);
+        assert_eq!(StepPriority::Low.rank(), 2);
+
+        for (json, expected) in [
+            (r#""high""#, StepPriority::High),
+            (r#""light""#, StepPriority::High),
+            (r#""fast""#, StepPriority::High),
+            (r#""normal""#, StepPriority::Normal),
+            (r#""low""#, StepPriority::Low),
+            (r#""heavy""#, StepPriority::Low),
+            (r#""background""#, StepPriority::Low),
+        ] {
+            assert_eq!(serde_json::from_str::<StepPriority>(json).unwrap(), expected);
+        }
+
+        // Minimal JSON defaults to Normal and None concurrency.
+        let minimal: DagSpec = serde_json::from_str(
+            r#"{"name":"d","steps":[{"id":"s","command":["true"]}]}"#,
+        )
+        .unwrap();
+        assert_eq!(minimal.steps[0].priority, StepPriority::Normal);
+        assert_eq!(minimal.steps[0].concurrency, None);
+        assert_eq!(minimal.steps[0].effective_concurrency_group(), None);
+        assert_eq!(
+            minimal.steps[0].effective_concurrency_limit(&BTreeMap::new()),
+            None
+        );
+
+        // Effective group & limit across all 4 (pipe_opt, step_opt) combinations.
+        let mut s_legacy = mk_step("legacy", &[]);
+        s_legacy.concurrency_group = Some("cg".into());
+        assert_eq!(s_legacy.effective_concurrency_group(), Some("cg"));
+        assert_eq!(s_legacy.effective_concurrency_limit(&BTreeMap::new()), None);
+        let mut limits = BTreeMap::new();
+        limits.insert("cg".to_string(), 3u32);
+        assert_eq!(s_legacy.effective_concurrency_limit(&limits), Some(3));
+
+        let mut s_conc = mk_step("cov", &[]);
+        s_conc.concurrency = Some(StepConcurrencySpec {
+            group: "cg".into(),
+            max_parallel: Some(2),
+        });
+        assert_eq!(s_conc.effective_concurrency_group(), Some("cg"));
+        assert_eq!(s_conc.effective_concurrency_limit(&BTreeMap::new()), Some(2));
+        assert_eq!(s_conc.effective_concurrency_limit(&limits), Some(2));
+        limits.insert("cg".to_string(), 1u32);
+        assert_eq!(s_conc.effective_concurrency_limit(&limits), Some(1));
+
+        // Conflict when both concurrency_group and concurrency are set.
+        let mut conflict = mk_step("both", &[]);
+        conflict.concurrency_group = Some("cg".into());
+        conflict.concurrency = Some(StepConcurrencySpec {
+            group: "cg".into(),
+            max_parallel: Some(1),
+        });
+        let conflict_dag = DagSpec {
+            schema_version: "1.0".into(),
+            name: "conflict".into(),
+            steps: vec![conflict],
+            evals: vec![],
+            schedule: None,
+            concurrency_limits: BTreeMap::new(),
+        };
+        assert!(matches!(
+            conflict_dag.validate_and_plan().unwrap_err(),
+            DagError::ConflictingConcurrencyConfig { .. }
+        ));
+
+        // Validation boundaries: max_parallel None, 1, 64 succeed; 0, 65 and bad group fail.
+        for ok_limit in [None, Some(1), Some(64)] {
+            let mut s = mk_step("ok", &[]);
+            s.concurrency = Some(StepConcurrencySpec {
+                group: "cargo-llvm-cov".into(),
+                max_parallel: ok_limit,
+            });
+            let d = DagSpec {
+                schema_version: "1.0".into(),
+                name: "ok".into(),
+                steps: vec![s],
+                evals: vec![],
+                schedule: None,
+                concurrency_limits: BTreeMap::new(),
+            };
+            assert!(d.validate_and_plan().is_ok());
+        }
+        for bad_limit in [0u32, 65] {
+            let mut s = mk_step("bad", &[]);
+            s.concurrency = Some(StepConcurrencySpec {
+                group: "cargo-llvm-cov".into(),
+                max_parallel: Some(bad_limit),
+            });
+            let d = DagSpec {
+                schema_version: "1.0".into(),
+                name: "bad".into(),
+                steps: vec![s],
+                evals: vec![],
+                schedule: None,
+                concurrency_limits: BTreeMap::new(),
+            };
+            assert!(matches!(
+                d.validate_and_plan().unwrap_err(),
+                DagError::InvalidStepConcurrencyLimit { limit, min: 1, max: 64, .. }
+                    if limit == bad_limit
+            ));
+        }
+        for bad_group in ["", "../x"] {
+            let mut s = mk_step("bad-g", &[]);
+            s.concurrency = Some(StepConcurrencySpec {
+                group: bad_group.into(),
+                max_parallel: Some(1),
+            });
+            let d = DagSpec {
+                schema_version: "1.0".into(),
+                name: "bad-g".into(),
+                steps: vec![s],
+                evals: vec![],
+                schedule: None,
+                concurrency_limits: BTreeMap::new(),
+            };
+            assert!(matches!(
+                d.validate_and_plan().unwrap_err(),
+                DagError::InvalidConcurrencyGroup { .. }
+            ));
+        }
     }
 }

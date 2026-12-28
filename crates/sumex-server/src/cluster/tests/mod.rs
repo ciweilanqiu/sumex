@@ -55,6 +55,8 @@ pub(super) fn mk_test_step(id: &str, cmd: Vec<&str>) -> StepSpec {
         distiller: DistillerKind::Auto,
         isolation: IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
