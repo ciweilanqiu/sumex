@@ -38,8 +38,8 @@ pub use dag::{
     IsolationTier, MAX_CONCURRENCY_GROUP_LEN, MAX_CONCURRENCY_LIMIT,
     MAX_SERVICE_STARTUP_TIMEOUT_MS, MAX_SERVICES_PER_STEP, MIN_CONCURRENCY_LIMIT,
     MIN_SERVICE_STARTUP_TIMEOUT_MS, ResolvedScheduleGroup, ResourceLimits, ScheduleSpec,
-    ServiceBranchHook, ServiceKind, ServiceSpec, Stage, StepSpec, normalize_service_env_prefix,
-    validate_concurrency_group_name,
+    ServiceBranchHook, ServiceKind, ServiceSpec, Stage, StepConcurrencySpec, StepPriority,
+    StepSpec, normalize_service_env_prefix, validate_concurrency_group_name,
 };
 pub use merge_queue::{
     MergeOutcomeReport, PatchStackPlan, QueueItemStatus, QueuedPatch, SpeculativeBatch,

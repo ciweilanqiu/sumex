@@ -11,14 +11,25 @@ pub(super) const ACTIVE_SIBLING_RELEASE_GRACE_MAX: Duration = Duration::from_sec
 pub(super) struct LeaseWaiter {
     pub(super) ticket: u64,
     pub(super) step_timeout_ms: u64,
+    pub(super) priority_rank: u8,
     pub(super) bypass_count: u8,
 }
 
 impl LeaseWaiter {
+    #[cfg(test)]
     pub(super) const fn new(ticket: u64, step_timeout_ms: u64) -> Self {
+        Self::with_priority(ticket, step_timeout_ms, 1)
+    }
+
+    pub(super) const fn with_priority(
+        ticket: u64,
+        step_timeout_ms: u64,
+        priority_rank: u8,
+    ) -> Self {
         Self {
             ticket,
             step_timeout_ms,
+            priority_rank,
             bypass_count: 0,
         }
     }
@@ -31,7 +42,7 @@ pub(super) fn select_next_waiter_ticket(queue: &VecDeque<LeaseWaiter>) -> Option
     }
     queue
         .iter()
-        .min_by_key(|w| (w.step_timeout_ms, w.ticket))
+        .min_by_key(|w| (w.priority_rank, w.step_timeout_ms, w.ticket))
         .map(|w| w.ticket)
 }
 
@@ -415,5 +426,19 @@ mod tests {
         assert_eq!(eff_cap, wait_start + Duration::from_secs(200));
         assert_eq!(dl.wait_deadline, wait_start + Duration::from_secs(200));
         assert_eq!(dl.base_hard_deadline, wait_start + Duration::from_secs(200));
+    }
+
+    #[test]
+    fn issue_373_priority_rank_orders_waiters_before_timeout_with_bypass_cap() {
+        let mut q = VecDeque::from([
+            LeaseWaiter::with_priority(1, 5_000, 2),
+            LeaseWaiter::with_priority(2, 1_000, 1),
+            LeaseWaiter::with_priority(3, 60_000, 0),
+        ]);
+        // Explicit High (0) beats Normal (1) and Low (2) even with longer timeout.
+        assert_eq!(select_next_waiter_ticket(&q), Some(3));
+        // Anti-starvation bypass cap still promotes oldest waiter unconditionally.
+        q[0].bypass_count = MAX_SHORT_STEP_BYPASSES;
+        assert_eq!(select_next_waiter_ticket(&q), Some(1));
     }
 }

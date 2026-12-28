@@ -88,6 +88,15 @@ export interface ResourceLimits {
   timeout_ms?: number;
 }
 
+/** Per-step cross-run concurrency group and optional `max_parallel` cap (`1..=64`). */
+export interface StepConcurrencySpec {
+  group: string;
+  max_parallel?: number;
+}
+
+/** Step scheduling lane priority (`"high"` / `"light"` / `"fast"` bypass heavy jobs with bounded anti-starvation). */
+export type StepPriority = "high" | "normal" | "low" | "light" | "fast" | "heavy" | "background";
+
 /** Shared configuration accepted by {@link step}, excluding mutually exclusive command fields. */
 export interface StepBaseInput {
   name?: string;
@@ -110,6 +119,10 @@ export interface StepBaseInput {
   isolation?: IsolationTier;
   /** Optional scheduling concurrency group limiting parallel execution of heavy steps. */
   concurrency_group?: string;
+  /** Optional cross-run concurrency group and per-step `max_parallel` cap (`1..=64`; mutually exclusive with `concurrency_group`). */
+  concurrency?: StepConcurrencySpec;
+  /** Optional scheduling priority lane (`"high"`/`"light"`/`"fast"`, `"normal"`, or `"low"`/`"heavy"`/`"background"`). */
+  priority?: StepPriority;
   /** Optional scheduling hint: cancel this step immediately if a sibling step in the same wave fails. */
   cancel_on_wave_failure?: boolean;
   /** Optional execution mode: when `false`, step failures emit advisory warnings without failing the enclosing run (defaults to `true`). */
@@ -231,6 +244,49 @@ function validateConcurrencyLimits(limits: unknown): void {
     if (typeof limit !== "number" || !Number.isInteger(limit) || limit < 1 || limit > 64) {
       throw new Error(`concurrency_limits['${group}'] must be an integer between 1 and 64`);
     }
+  }
+}
+
+function validateStepConcurrency(
+  stepId: string,
+  concurrency: unknown,
+  concurrencyGroup: unknown,
+): void {
+  if (concurrency === undefined) {
+    return;
+  }
+  if (concurrencyGroup !== undefined) {
+    throw new Error(`step '${stepId}' cannot specify both 'concurrency_group' and 'concurrency'`);
+  }
+  if (concurrency === null || typeof concurrency !== "object" || Array.isArray(concurrency)) {
+    throw new Error(`step '${stepId}' concurrency must be an object`);
+  }
+  const c = concurrency as Record<string, unknown>;
+  validateConcurrencyGroupName(`step '${stepId}' concurrency.group`, c.group);
+  if (c.max_parallel !== undefined) {
+    const max = c.max_parallel;
+    if (typeof max !== "number" || !Number.isInteger(max) || max < 1 || max > 64) {
+      throw new Error(`step '${stepId}' concurrency.max_parallel must be an integer between 1 and 64`);
+    }
+  }
+}
+
+function validateStepPriority(stepId: string, priority: unknown): void {
+  if (priority === undefined) {
+    return;
+  }
+  if (
+    priority !== "high" &&
+    priority !== "normal" &&
+    priority !== "low" &&
+    priority !== "light" &&
+    priority !== "fast" &&
+    priority !== "heavy" &&
+    priority !== "background"
+  ) {
+    throw new Error(
+      `step '${stepId}' priority must be one of 'high', 'normal', 'low', 'light', 'fast', 'heavy', or 'background'`,
+    );
   }
 }
 
@@ -485,6 +541,8 @@ function validateStepConfig(stepId: string, config: StepInput): void {
   if (raw.concurrency_group !== undefined) {
     validateConcurrencyGroupName(`step '${stepId}' concurrency_group`, raw.concurrency_group);
   }
+  validateStepConcurrency(stepId, raw.concurrency, raw.concurrency_group);
+  validateStepPriority(stepId, raw.priority);
   if (
     raw.cancel_on_wave_failure !== undefined &&
     typeof raw.cancel_on_wave_failure !== "boolean"

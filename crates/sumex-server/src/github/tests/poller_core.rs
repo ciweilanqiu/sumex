@@ -3317,6 +3317,8 @@ async fn issue_308_check_run_and_sticky_comment_escape_and_redact() {
         flakiness: sumex_core::FlakinessConfig::default(),
         distiller: sumex_core::DistillerKind::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,

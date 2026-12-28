@@ -364,12 +364,23 @@ pub(crate) fn sort_wave_lpt(
     history_ms: &std::collections::HashMap<String, u64>,
 ) {
     wave.sort_by(|a, b| {
+        let prio_a = dag
+            .step_by_id(a)
+            .map_or(sumex_core::StepPriority::Normal.rank(), |s| {
+                s.priority.rank()
+            });
+        let prio_b = dag
+            .step_by_id(b)
+            .map_or(sumex_core::StepPriority::Normal.rank(), |s| {
+                s.priority.rank()
+            });
         let timeout_a = dag.step_by_id(a).map_or(0, |s| s.resources.timeout_ms);
         let timeout_b = dag.step_by_id(b).map_or(0, |s| s.resources.timeout_ms);
         let est_a = history_ms.get(a).copied().unwrap_or(timeout_a);
         let est_b = history_ms.get(b).copied().unwrap_or(timeout_b);
-        est_b
-            .cmp(&est_a)
+        prio_a
+            .cmp(&prio_b)
+            .then_with(|| est_b.cmp(&est_a))
             .then_with(|| timeout_b.cmp(&timeout_a))
             .then_with(|| a.cmp(b))
     });
@@ -2540,10 +2551,10 @@ impl SumexEngine {
                         let cancel_rx_step = options.clone();
                         let repo_id_step = sub.repo_id.clone();
                         let pr_key_step = step_pr_key.clone();
-                        let pipeline_group_limit = step
-                            .concurrency_group
-                            .as_deref()
-                            .and_then(|g| dag.concurrency_limits.get(g).copied());
+                        let effective_concurrency_group =
+                            step.effective_concurrency_group().map(ToString::to_string);
+                        let pipeline_group_limit =
+                            step.effective_concurrency_limit(&dag.concurrency_limits);
                         let ws_root = ws.root.clone();
                         let run_id_c = run_id.clone();
                         let tx_c = tx.clone();
@@ -2592,7 +2603,7 @@ impl SumexEngine {
                         in_flight.spawn(async move {
                     let step_spawned_at = Instant::now();
                     let step_is_advisory = !step.blocking;
-                    let _concurrency_permit = if let Some(ref group) = step.concurrency_group {
+                    let _concurrency_permit = if let Some(ref group) = effective_concurrency_group {
                         let tx_q = tx_c.clone();
                         let obs_q = observer_c.clone();
                         let run_id_q = run_id_c.clone();

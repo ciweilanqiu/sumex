@@ -67,7 +67,9 @@ export default definePipeline({
 | `resources` | `{ vcpus?: number; memory_mb?: number; timeout_ms?: number }` | `{ vcpus: 1, memory_mb: 512, timeout_ms: 60000 }` | Compute reservation hints and enforced per-step execution timeout (`timeout_ms`) |
 | `distiller` | `"auto" \| "cargo" \| "tsc" \| "jest" \| "vitest" \| "pytest" \| "go" \| "junit" \| "maven" \| "gradle" \| "javac" \| "sarif" \| "generic"` | `"auto"` | Output parser preset for structured JSON diagnostics *(tree-sitter `AstContext` enclosing symbols)* |
 | `isolation` | `"auto" \| "warm" \| "ephemeral_vm"` | `"auto"` | Execution tier selector across Pool A warm workers and Pool B Kata microVMs (`cluster` / `hybrid` modes; explicit `"ephemeral_vm"` and untrusted fork PRs fail closed when Pool B is unconfigured, while only trusted `HIGH`-risk diffs and `"auto"` + `stage: "release"` fall back to Pool A) |
-| `concurrency_group` | `string` | `undefined` | Optional scheduling group (`[A-Za-z0-9._-]`, `1..=64` chars, excluding `.`/`..`) enforcing bounded DRR-fair admission across concurrent runs and repos via `StepConcurrencyQueue` (separate from `resources.timeout_ms`; not hashed into `EXACT_CAS` keys) |
+| `concurrency_group` | `string` | `undefined` | Optional scheduling group (`[A-Za-z0-9._-]`, `1..=64` chars, excluding `.`/`..`) enforcing bounded DRR-fair admission across concurrent runs and repos via `StepConcurrencyQueue` (separate from `resources.timeout_ms`; not hashed into `EXACT_CAS` keys; mutually exclusive with `concurrency`) |
+| `concurrency` | `{ group: string; max_parallel?: number }` | `undefined` | Structured cross-run concurrency cap (`group` uses `[A-Za-z0-9._-]`, `1..=64` chars, excluding `.`/`..`; optional `max_parallel` integer `1..=64`). Mutually exclusive with `concurrency_group`; effective limit is the `min` of step `max_parallel`, `pipeline.concurrency_limits[group]`, and server `--concurrency-group-limit` (not hashed into `EXACT_CAS` keys) |
+| `priority` | `"high" \| "light" \| "fast" \| "normal" \| "low" \| "heavy" \| "background"` | `"normal"` | Optional scheduling lane (`"light"`/`"fast"` alias `"high"`; `"heavy"`/`"background"` alias `"low"`) governing DAG wave ordering and Pool A / Pool B fast-lane SJF fairness with bounded bypass anti-starvation and multi-worker backfill (not hashed into `EXACT_CAS` keys) |
 | `cancel_on_wave_failure` | `boolean` | `false` | Optional scheduling hint: cancel this step immediately if a sibling step in the same DAG wave fails, releasing its `StepConcurrencyQueue` slot while letting normal siblings finish reporting diagnostics (not hashed into `EXACT_CAS` keys; cancelled steps render neutrally as `CANCELLED` in GitHub checks and sticky comments) |
 | `blocking` | `boolean` | `true` | When `false`, failures emit `ADVISORY_FAILED` (recording logs, diagnostics, and FinOps) without failing the run or cancelling siblings; renders as `neutral` / `warning` in GitHub Checks and `Findings (Non-Blocking)` in PR comments. Not hashed into `EXACT_CAS`; `blocking: true` cannot depend on `blocking: false`. |
 | `on_demand` | `boolean` | `false` | Opt-in trigger mode: when `true`, excluded from routine `pre_pr` runs and executed only when explicitly triggered via a trusted PR comment (`/test <step-id>` / `/sumex test <step-id>`) or CLI/API `target_steps` selection, automatically pulling transitive `depends_on` prerequisites with CAS cache reuse (not hashed into `EXACT_CAS` keys; non-on-demand steps cannot depend on `on_demand: true` steps) |
@@ -348,6 +350,7 @@ export default definePipeline({
       inputs: ["Cargo.toml", "**/Cargo.toml", "Cargo.lock", "**/*.rs"],
       env: { CARGO_PROFILE_DEV_DEBUG: "0", CARGO_PROFILE_TEST_DEBUG: "0" },
       env_allowlist: ["CARGO_TARGET_DIR"],
+      priority: "high",
       distiller: "cargo",
       resources: { vcpus: 4, memory_mb: 4096, timeout_ms: 300000 },
     }),
@@ -362,7 +365,8 @@ export default definePipeline({
     }),
     step("test-coverage", {
       depends_on: ["check"],
-      concurrency_group: "coverage",
+      concurrency: { group: "coverage", max_parallel: 1 },
+      priority: "low",
       command: ["cargo", "llvm-cov", "--workspace", "--summary-only", "--fail-under-lines", "80"],
       inputs: ["Cargo.toml", "**/Cargo.toml", "Cargo.lock", "**/*.rs"],
       env: { CARGO_PROFILE_TEST_DEBUG: "0" },
@@ -373,7 +377,8 @@ export default definePipeline({
     step("test-mutation-diff-0", {
       depends_on: ["check"],
       cancel_on_wave_failure: true,
-      concurrency_group: "mutation",
+      concurrency: { group: "mutation", max_parallel: 3 },
+      priority: "low",
       command: [
         "sumex-mutants-diff",
         "--allow-no-git",

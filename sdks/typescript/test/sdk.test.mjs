@@ -81,6 +81,10 @@ test("generated TypeScript declaration files export all SDK symbols", () => {
       "CachePolicy",
       "DistillerKind",
       "concurrency_group?: string",
+      "StepConcurrencySpec",
+      "StepPriority",
+      "concurrency?: StepConcurrencySpec",
+      "priority?: StepPriority",
       "concurrency_limits?: Record<string, number>",
       "\"jest\"",
       "\"vitest\"",
@@ -421,6 +425,59 @@ test("step() supports and validates on_demand across ESM and CJS", () => {
       assert.throws(
         () => sdk.step("bad", { command: ["true"], on_demand: bad }),
         /on_demand must be a boolean/,
+      );
+    }
+  }
+});
+
+test("step() supports and validates concurrency and priority across ESM and CJS", () => {
+  for (const sdk of [{ step }, cjsSdk]) {
+    const cov = sdk.step("cov", {
+      command: ["cargo", "llvm-cov"],
+      concurrency: { group: "cargo-llvm-cov", max_parallel: 1 },
+      priority: "heavy",
+    });
+    assert.deepEqual(cov.concurrency, { group: "cargo-llvm-cov", max_parallel: 1 });
+    assert.equal(cov.priority, "heavy");
+
+    const fast = sdk.step("fmt", {
+      command: ["cargo", "fmt", "--check"],
+      concurrency: { group: "lint" },
+      priority: "light",
+    });
+    assert.deepEqual(fast.concurrency, { group: "lint" });
+    assert.equal(fast.priority, "light");
+
+    for (const prio of ["high", "normal", "low", "light", "fast", "heavy", "background"]) {
+      assert.equal(sdk.step("p", { command: ["true"], priority: prio }).priority, prio);
+    }
+
+    assert.throws(
+      () =>
+        sdk.step("conflict", {
+          command: ["true"],
+          concurrency_group: "g1",
+          concurrency: { group: "g1", max_parallel: 1 },
+        }),
+      /cannot specify both/,
+    );
+    for (const badConc of [
+      null,
+      [],
+      "g",
+      { group: "" },
+      { group: "../bad" },
+      { group: "ok", max_parallel: 0 },
+      { group: "ok", max_parallel: 65 },
+      { group: "ok", max_parallel: 1.5 },
+      { group: "ok", max_parallel: "1" },
+    ]) {
+      assert.throws(() => sdk.step("bad-c", { command: ["true"], concurrency: badConc }));
+    }
+    for (const badPrio of ["urgent", "", 1, null, {}]) {
+      assert.throws(
+        () => sdk.step("bad-p", { command: ["true"], priority: badPrio }),
+        /priority must be one of/,
       );
     }
   }

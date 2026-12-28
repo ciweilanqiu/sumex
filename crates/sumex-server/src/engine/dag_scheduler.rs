@@ -142,6 +142,8 @@ mod tests {
             },
             isolation: IsolationTier::Warm,
             concurrency_group: None,
+            concurrency: None,
+            priority: sumex_core::StepPriority::Normal,
             schedule: None,
             services: vec![],
             cancel_on_wave_failure: false,

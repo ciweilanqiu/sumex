@@ -751,6 +751,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             StepResourceDemand {
                 vcpus: 4,
                 memory_mb: 4096,
+                ..Default::default()
             },
             Duration::from_millis(100),
         )
@@ -792,6 +793,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             StepResourceDemand {
                 vcpus: 2,
                 memory_mb: 1024,
+                ..Default::default()
             },
             Duration::from_millis(100),
         )
@@ -837,6 +839,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             StepResourceDemand {
                 vcpus: 2,
                 memory_mb: 2048,
+                ..Default::default()
             },
             Duration::from_millis(100),
         )
@@ -860,6 +863,7 @@ async fn worker_registry_reconciles_inflight_across_ttl_deregister_and_snapshot_
             StepResourceDemand {
                 vcpus: 2,
                 memory_mb: 2048,
+                ..Default::default()
             },
             Duration::from_millis(100),
         )

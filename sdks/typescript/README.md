@@ -15,7 +15,7 @@ npm install -D @sumex/sdk
 | Helper | Purpose |
 | :--- | :--- |
 | `definePipeline(config)` | Returns a schema `1.0` pipeline DAG (`name`, `steps`, optional `evals`, `schedule`, and `concurrency_limits` integers `1..=64`) |
-| `step(id, config)` | Defines a DAG node (`command` or multi-step `commands`, static `env`, `inputs`, `interface_inputs`, `blocking` advisory mode, `on_demand` `/test` trigger, per-step `schedule`, `cancel_on_wave_failure`, `concurrency_group`, `services`, polyglot `distiller`: `auto`/`cargo`/`tsc`/`jest`/`vitest`/`pytest`/`go`/`junit`/`maven`/`gradle`/`javac`/`sarif`/`generic`) |
+| `step(id, config)` | Defines a DAG node (`command` or multi-step `commands`, static `env`, `inputs`, `interface_inputs`, `blocking` advisory mode, `on_demand` `/test` trigger, per-step `schedule`, `cancel_on_wave_failure`, `concurrency_group` or `concurrency: { group, max_parallel? }`, `priority`: `high`/`light`/`fast`/`normal`/`low`/`heavy`/`background`, `services`, polyglot `distiller`: `auto`/`cargo`/`tsc`/`jest`/`vitest`/`pytest`/`go`/`junit`/`maven`/`gradle`/`javac`/`sarif`/`generic`) |
 | `parallel(steps)` | Readability grouping helper returning `steps` unchanged (spread via `...parallel([...])`; actual DAG parallelism is computed strictly from `depends_on`) |
 | `evalStep(id, config)` | Defines an optional post-DAG LLM-as-a-Judge gate (executes when `sumex-server --eval-endpoint` is set) |
 
@@ -34,6 +34,7 @@ export default definePipeline({
         // Explicit argv vectors run without shell interpolation
         command: ["npx", "tsc", "--noEmit"],
         inputs: ["package.json", "tsconfig.json", "src/**/*.ts"],
+        priority: "high",
         distiller: "tsc",
       }),
       step("core-build", {
@@ -44,7 +45,8 @@ export default definePipeline({
         env: { NODE_ENV: "test" },
         inputs: ["package.json", "packages/core/**/*.ts"],
         outputs: ["packages/core/dist/**"],
-        concurrency_group: "integration",
+        concurrency: { group: "integration", max_parallel: 2 },
+        priority: "low",
         distiller: "tsc",
       }),
     ]),

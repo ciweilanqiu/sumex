@@ -52,6 +52,8 @@ fn mk_step(id: &str, cmd: Vec<&str>) -> StepSpec {
         distiller: DistillerKind::Auto,
         isolation: IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -1072,6 +1074,8 @@ async fn issue_200_fetch_blobs_blocks_symlink_swap_toctou_and_oversized_and_isol
         distiller: sumex_core::DistillerKind::Auto,
         isolation: sumex_core::IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -1639,6 +1643,7 @@ async fn issue_204_boot_nonce_mismatch_rotates_generation_and_prunes_stale_lease
             StepResourceDemand {
                 vcpus: 2,
                 memory_mb: 2048,
+                ..Default::default()
             },
             Duration::from_millis(100),
         )
@@ -2019,6 +2024,7 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             StepResourceDemand {
                 vcpus: 1,
                 memory_mb: 512,
+                ..Default::default()
             },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
@@ -2032,6 +2038,7 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             StepResourceDemand {
                 vcpus: 1,
                 memory_mb: 512,
+                ..Default::default()
             },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
@@ -2050,6 +2057,7 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
                 StepResourceDemand {
                     vcpus: 8,
                     memory_mb: 8192,
+                    ..Default::default()
                 },
                 Duration::from_secs(5),
                 Some(Duration::from_secs(3)),
@@ -2068,6 +2076,7 @@ async fn issue_204_oversized_head_waiter_reserves_one_worker_and_allows_backfill
             StepResourceDemand {
                 vcpus: 1,
                 memory_mb: 512,
+                ..Default::default()
             },
             Duration::from_secs(5),
             Some(Duration::from_secs(3)),
@@ -3569,6 +3578,8 @@ async fn issue_245_propagates_run_id_and_repo_id_through_worker_service() {
         distiller: sumex_core::DistillerKind::Auto,
         isolation: sumex_core::IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -3810,6 +3821,8 @@ async fn issue_245_run_scoped_pool_b_lease_reuse_strict_isolation_deadlock_and_r
         distiller: sumex_core::DistillerKind::Auto,
         isolation: iso,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -4295,6 +4308,8 @@ async fn issue_254_remote_worker_propagates_timeout_partial_output_via_grpc() {
         distiller: sumex_core::DistillerKind::Auto,
         isolation: sumex_core::IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -5067,6 +5082,7 @@ async fn wave_b4_registry_preserves_pressure_respects_active_slots_suppresses_he
                 StepResourceDemand {
                     vcpus: 16,
                     memory_mb: 16384,
+                    ..Default::default()
                 },
             )
             .is_none()
@@ -6895,6 +6911,8 @@ async fn issue_273_grpc_propagates_cache_metrics_and_pool_b_forces_read_only() {
         distiller: DistillerKind::Auto,
         isolation: IsolationTier::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         cancel_on_wave_failure: false,
         blocking: true,
         on_demand: false,
@@ -8774,6 +8792,8 @@ async fn issue_359_pool_b_deadlock_handoff_half_open_and_multislot_cleanup() {
         flakiness: sumex_core::FlakinessConfig::default(),
         distiller: sumex_core::DistillerKind::Auto,
         concurrency_group: None,
+        concurrency: None,
+        priority: sumex_core::StepPriority::Normal,
         services: vec![],
         cancel_on_wave_failure: false,
         blocking: true,

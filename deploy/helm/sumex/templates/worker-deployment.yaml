@@ -2,6 +2,15 @@
 {{- if lt (int64 .Values.workerPool.terminationGracePeriodSeconds) (int64 .Values.workerPool.drainTimeoutSecs) -}}
 {{- fail "workerPool.terminationGracePeriodSeconds must be >= workerPool.drainTimeoutSecs" -}}
 {{- end -}}
+{{- if and (not (kindIs "invalid" .Values.workerPool.capacityVcpus)) (lt (int64 .Values.workerPool.capacityVcpus) 1) -}}
+{{- fail "workerPool.capacityVcpus must be >= 1 when set" -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" .Values.workerPool.capacityMemoryMb)) (lt (int64 .Values.workerPool.capacityMemoryMb) 1) -}}
+{{- fail "workerPool.capacityMemoryMb must be >= 1 when set" -}}
+{{- end -}}
+{{- if and (not (kindIs "invalid" .Values.workerPool.cargoBuildJobs)) (lt (int64 .Values.workerPool.cargoBuildJobs) 1) -}}
+{{- fail "workerPool.cargoBuildJobs must be >= 1 when set" -}}
+{{- end -}}
 {{- if and .Values.workerPool.grpcTls.enabled (not (or .Values.workerPool.grpcTls.existingSecret .Values.workerPool.grpcTls.certManager.enabled)) -}}
 {{- fail "workerPool.grpcTls.enabled requires workerPool.grpcTls.existingSecret or workerPool.grpcTls.certManager.enabled" -}}
 {{- end -}}
@@ -77,6 +86,15 @@ spec:
             - "--control-plane-url={{ include "sumex.controlPlaneGrpcUrl" . }}"
             - "--pool={{ .Values.workerPool.pool }}"
             - "--max-slots={{ .Values.workerPool.maxSlots | int64 }}"
+            {{- if not (kindIs "invalid" .Values.workerPool.capacityVcpus) }}
+            - "--capacity-vcpus={{ .Values.workerPool.capacityVcpus | int64 }}"
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.workerPool.capacityMemoryMb) }}
+            - "--capacity-memory-mb={{ .Values.workerPool.capacityMemoryMb | int64 }}"
+            {{- end }}
+            {{- if not (kindIs "invalid" .Values.workerPool.cargoBuildJobs) }}
+            - "--cargo-build-jobs={{ .Values.workerPool.cargoBuildJobs | int64 }}"
+            {{- end }}
             - "--drain-timeout-secs={{ .Values.workerPool.drainTimeoutSecs | int64 }}"
             - "--data-dir=/var/lib/sumex-worker"
             - "--runner={{ .Values.workerPool.runner }}"

@@ -733,13 +733,20 @@ impl LeaseWaiterTicketGuard {
         }
     }
 
-    pub(super) fn ensure_enqueued(&mut self, inner: &mut RunLeaseInner, step_timeout_ms: u64) {
+    pub(super) fn ensure_enqueued(
+        &mut self,
+        inner: &mut RunLeaseInner,
+        step_timeout_ms: u64,
+        priority_rank: u8,
+    ) {
         if self.ticket.is_none() {
             let t = inner.next_waiter_ticket;
             inner.next_waiter_ticket = inner.next_waiter_ticket.saturating_add(1);
-            inner
-                .waiter_queue
-                .push_back(LeaseWaiter::new(t, step_timeout_ms));
+            inner.waiter_queue.push_back(LeaseWaiter::with_priority(
+                t,
+                step_timeout_ms,
+                priority_rank,
+            ));
             self.ticket = Some(t);
         }
     }
@@ -2287,7 +2294,11 @@ impl K8sSandboxPoolRunner {
                     )));
                 }
                 if !inner.waiter_queue.is_empty() {
-                    waiter_ticket.ensure_enqueued(&mut inner, step.resources.timeout_ms);
+                    waiter_ticket.ensure_enqueued(
+                        &mut inner,
+                        step.resources.timeout_ms,
+                        step.priority.rank(),
+                    );
                 }
                 let turn_ok = select_next_waiter_ticket(&inner.waiter_queue)
                     .is_none_or(|next| waiter_ticket.ticket == Some(next));
@@ -2349,8 +2360,11 @@ impl K8sSandboxPoolRunner {
                                 )
                             }
                             Err(_) => {
-                                waiter_ticket
-                                    .ensure_enqueued(&mut inner, step.resources.timeout_ms);
+                                waiter_ticket.ensure_enqueued(
+                                    &mut inner,
+                                    step.resources.timeout_ms,
+                                    step.priority.rank(),
+                                );
                                 (
                                     AcquireAction::Wait {
                                         listen_global: true,
@@ -2361,7 +2375,11 @@ impl K8sSandboxPoolRunner {
                             }
                         }
                     } else {
-                        waiter_ticket.ensure_enqueued(&mut inner, step.resources.timeout_ms);
+                        waiter_ticket.ensure_enqueued(
+                            &mut inner,
+                            step.resources.timeout_ms,
+                            step.priority.rank(),
+                        );
                         (
                             AcquireAction::Wait {
                                 listen_global: should_listen_global_permit(total, max_for_run),

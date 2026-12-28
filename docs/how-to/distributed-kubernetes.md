@@ -178,6 +178,18 @@ Keep these subtle differences in mind when moving from local binaries to Helm (`
 
 Flags present in `sumex-server` / `sumex-worker` without dedicated `values.yaml` keys yet (configure via `extraEnv` or custom args until chart keys are added): `--github-speculative-queue` (`SUMEX_GITHUB_SPECULATIVE_QUEUE`), `--compiler-cache-rw-token` (`SUMEX_COMPILER_CACHE_RW_TOKEN`), `--compiler-cache-ro-token` (`SUMEX_COMPILER_CACHE_RO_TOKEN`), and worker `--sccache-remote-token` (`SUMEX_WORKER_SCCACHE_REMOTE_TOKEN`).
 
+### Pool Sizing, Heavy Workloads & `CARGO_BUILD_JOBS` Tuning
+
+Under concurrent multi-PR Rust bursts (`cargo llvm-cov`, mutation sweeps, or E2E builds), oversubscribing CPU/RAM causes severe compile contention while starving lightweight checks (`fmt`, `shellcheck`, `uirapia`, dry-runs). Sumex mitigates contention at three layers:
+
+1. **Declarative cross-run concurrency & priority lanes (`.sumex/pipeline.ts`):** Cap heavy steps with `concurrency: { group: "coverage", max_parallel: 1 }` and mark them `priority: "low"` (alias `"heavy"`), while marking quick checks `priority: "high"` (alias `"light"` / `"fast"`). Effective concurrency limits take the minimum of `step.concurrency.max_parallel`, `pipeline.concurrency_limits[group]`, and server `--concurrency-group-limit`.
+2. **Pool A fast-lane SJF fairness & multi-worker backfill:** When a heavy or oversized head waiter cannot fit yet on a pool with `>= 2` healthy workers, the scheduler reserves only the least-loaded worker for the heavy job to drain while allowing faster/higher-priority waiters to backfill onto remaining workers (with a bounded anti-starvation bypass cap of `2`).
+3. **Explicit worker budgets & `CARGO_BUILD_JOBS` caps (Helm):** Pin worker capacity and compiler parallelism directly under `workerPool` (all `null` by default to keep host/cgroup auto-detection):
+   - `workerPool.capacityVcpus` (`--capacity-vcpus` / `SUMEX_WORKER_CAPACITY_VCPUS`)
+   - `workerPool.capacityMemoryMb` (`--capacity-memory-mb` / `SUMEX_WORKER_CAPACITY_MEMORY_MB`)
+   - `workerPool.cargoBuildJobs` (`--cargo-build-jobs` / `SUMEX_WORKER_CARGO_BUILD_JOBS`) — enforced in runner `extra_env` so untrusted `step.env` cannot override it.
+   - To isolate heavy jobs completely from general warm workers, deploy a second release/pool with a dedicated `workerPool.pool` name and size `capacityVcpus`, `capacityMemoryMb`, and `cargoBuildJobs` (for example `maxSlots: 2`, `capacityVcpus: 8`, `capacityMemoryMb: 16384`, `cargoBuildJobs: 4`).
+
 ## 3. Bare-Metal `systemd` & Raw Kubernetes Manifests
 
 For environments that prefer declarative raw manifests or host-level service units over Helm:

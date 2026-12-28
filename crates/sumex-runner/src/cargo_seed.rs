@@ -1349,6 +1349,8 @@ mod tests {
             distiller: DistillerKind::Auto,
             isolation: IsolationTier::Auto,
             concurrency_group: None,
+            concurrency: None,
+            priority: sumex_core::StepPriority::Normal,
             cancel_on_wave_failure: false,
             blocking: true,
             on_demand: false,
